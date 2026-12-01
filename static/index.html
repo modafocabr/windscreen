@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>Vento · Sailing Utopia</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #070b10;
@@ -154,7 +155,7 @@
   /* ---------- overlays ---------- */
   #nosig {
     position: absolute; inset: calc(36 * var(--u)) 0 0 0; display: none; align-items: center; justify-content: center;
-    background: color-mix(in srgb, var(--bg) 72%, transparent); z-index: 20; flex-direction: column; gap: calc(6 * var(--u));
+    background: rgba(0,0,0,.72); background: color-mix(in srgb, var(--bg) 72%, transparent); z-index: 20; flex-direction: column; gap: calc(6 * var(--u));
   }
   #nosig.show { display: flex; }
   #nosig .t1 { font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: .1em; }
@@ -273,7 +274,7 @@
     </div>
   </div>
 
-  <div id="nosig"><div class="t1">SEM SINAL DO ANEMÔMETRO</div><div class="t2" id="nosigT">verifique se os instrumentos estão ligados</div></div>
+  <div id="nosig"><div class="t1" id="nosigH">SEM SINAL DO ANEMÔMETRO</div><div class="t2" id="nosigT">verifique se os instrumentos estão ligados</div></div>
   <div id="banner"></div>
 
   <div id="hall">
@@ -311,11 +312,13 @@
 
   /* ---------------- cursor: some sozinho depois de 4 s parado, volta ao mexer o mouse ---------------- */
   let curTimer = null;
-  addEventListener("mousemove", () => {
+  const wakeCursor = () => {
     document.body.classList.remove("nocursor");
     clearTimeout(curTimer);
     curTimer = setTimeout(() => document.body.classList.add("nocursor"), 4000);
-  }, { passive: true });
+  };
+  addEventListener("mousemove", wakeCursor, { passive: true });
+  wakeCursor();  // some mesmo se ninguem mexer no mouse depois que a tela abre
 
   /* ---------------- layout responsivo ----------------
      O CSS faz tudo (grid em paisagem, coluna unica em retrato). Aqui so calculamos a mesma
@@ -530,6 +533,7 @@
     // sem sinal
     const stale = !st.active;
     $("nosig").classList.toggle("show", stale);
+    $("nosigH").textContent = "SEM SINAL DO ANEMÔMETRO";
     $("nosigT").textContent = st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados";
     // eventos (novo recorde)
     for (const e of st.events || []) {
@@ -769,13 +773,25 @@
   $("hallClose").onclick = () => $("hall").classList.remove("show");
   $("hRec").onclick = () => $("hall").classList.remove("show");
 
-  /* ---------------- fechar ---------------- */
+  /* ---------------- fechar ----------------
+     So na tela do kiosk (aberta em localhost). No celular o X fecharia a tela da DSI. */
+  if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname)) $("closeBtn").style.display = "none";
   $("closeBtn").onclick = async () => {
     try { await fetch("/api/dismiss", { method: "POST" }); } catch (e) {}
     try { window.close(); } catch (e) {}
   };
 
   /* ---------------- dados ao vivo (SSE) ---------------- */
+  // O servidor manda "state" a cada 1 s. Sem nada por 5 s o windscreen.py caiu ou a rede
+  // sumiu: avisa em vez de deixar o ultimo numero congelado na tela.
+  let lastStateAt = Date.now();
+  setInterval(() => {
+    if (Date.now() - lastStateAt < 5000) return;
+    $("dot").classList.remove("on");
+    $("nosig").classList.add("show");
+    $("nosigH").textContent = "SEM CONEXÃO";
+    $("nosigT").textContent = "o windscreen não está respondendo · tentando de novo…";
+  }, 1000);
   function connect() {
     const es = new EventSource("/api/stream");
     es.addEventListener("live", (e) => {
@@ -783,6 +799,7 @@
       live = d; renderAngle();
     });
     es.addEventListener("state", (e) => {
+      lastStateAt = Date.now();
       st = JSON.parse(e.data);
       if (st.speed != null && live.s == null) live = { s: st.speed, a: st.angle, t: st.last_t };
       renderState();
