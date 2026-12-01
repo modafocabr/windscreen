@@ -69,7 +69,7 @@ NASA TWS-1 ──NMEA 0183──▶ Waveshare (isolated) ──USB──▶ Sign
 
 With two screens, turning the HDMI TV on/off shifts the layout: windscreen notices it (every 3 s), reopens the kiosk on the right monitor and re-pins the touchscreen to it.
 
-A stale value re-sent by Signal K on reconnect will **not** open the screen. It needs a real stream (≥5 samples in 3 s, with fresh timestamps).
+A stale value re-sent by Signal K on reconnect will **not** open the screen. It needs a real stream (≥3 samples in 5 s, with fresh timestamps; works even with a 1 Hz instrument).
 
 ## Install
 

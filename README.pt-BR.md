@@ -67,7 +67,7 @@ O `windscreen.py` roda como serviço systemd. Ele assina o Signal K por WebSocke
 
 Com duas telas, ligar/desligar a TV HDMI muda o layout: o windscreen percebe (a cada 3 s), reabre o kiosk no monitor certo e prende o touch nele de novo.
 
-Um valor velho que o Signal K reenvia ao reconectar **não** abre a tela. É preciso fluxo de verdade (≥5 amostras em 3 s, com timestamp recente).
+Um valor velho que o Signal K reenvia ao reconectar **não** abre a tela. É preciso fluxo de verdade (≥3 amostras em 5 s, com timestamp recente; funciona até com instrumento de 1 Hz).
 
 ## Instalação
 

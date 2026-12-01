@@ -74,6 +74,7 @@ CFG = {
     "on_after_s": 2.0,       # sinal estavel por 2 s = instrumentos ligados
     "off_after_s": 30.0,     # sem sinal por 30 s = instrumentos desligados
     "session_gap_s": 120.0,  # buraco maior que isso comeca sessao nova
+    "idle_s": 30.0,          # sem nada do SignalK por isso: manda ping (e reconecta se nao responder)
     "retention_days": env("WS_RETENTION_DAYS", 365),  # historico detalhado (blocos de 5 s)
     # o resumo diario (maior rajada de cada dia, com hora e posicao) nunca e apagado
 }
@@ -91,6 +92,7 @@ class WSClient:
         self.host, self.port, self.path = host, port, path
         self.sock = None
         self.buf = b""
+        self.ping_out = False
 
     def connect(self):
         s = socket.create_connection((self.host, self.port), timeout=10)
@@ -111,12 +113,22 @@ class WSClient:
         status = head.split(b"\r\n", 1)[0]
         if b" 101 " not in status + b" ":
             raise ConnectionError("handshake recusado: " + status.decode(errors="replace"))
-        s.settimeout(None)
+        # Sem dado por idle_s manda um ping; sem resposta ate o proximo timeout, a conexao
+        # esta morta (meia-aberta, ex.: SignalK em outra maquina e a rede caiu) e reconecta.
+        s.settimeout(CFG["idle_s"])
         self.sock = s
 
     def _read(self, n):
         while len(self.buf) < n:
-            chunk = self.sock.recv(65536)
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout:
+                if self.ping_out:
+                    raise ConnectionError("servidor nao respondeu ao ping")
+                self.ping_out = True
+                self._send_frame(0x9, b"ws")
+                continue
+            self.ping_out = False
             if not chunk:
                 raise ConnectionError("conexao fechada")
             self.buf += chunk
@@ -284,7 +296,7 @@ class Store:
             else:
                 mean_l.append(round(a[0] / a[1], 2))
                 gust_l.append(round(a[2], 2))
-                ang_l.append(round(math.degrees(math.atan2(a[3], a[4])), 1))
+                ang_l.append(round(math.degrees(math.atan2(a[3], a[4])), 1) if (a[3] or a[4]) else None)
         return {"t0": t0, "step": step, "mean": mean_l, "gust": gust_l, "angle": ang_l}
 
     def day_max(self, day_start):
@@ -310,6 +322,11 @@ class Store:
 # --------------------------------------------------------------------------------------
 # Estatisticas do vento
 # --------------------------------------------------------------------------------------
+def norm180(a):
+    """Angulo em graus para -180..180 (negativo = bombordo)."""
+    return (a + 180.0) % 360.0 - 180.0
+
+
 def local_midnight(t):
     d = datetime.datetime.fromtimestamp(t)
     return time.mktime(d.replace(hour=0, minute=0, second=0, microsecond=0).timetuple())
@@ -345,9 +362,7 @@ class Wind:
     def on_wind(self, t, speed_ms=None, angle_rad=None):
         with self.lock:
             if angle_rad is not None:
-                a = math.degrees(angle_rad)
-                a = (a + 180.0) % 360.0 - 180.0
-                self.angle = a
+                self.angle = norm180(math.degrees(angle_rad))
             if speed_ms is None:
                 return
             v = max(0.0, speed_ms * KN)
@@ -431,6 +446,7 @@ class Wind:
             except Exception as e:  # nunca derruba a leitura por causa do disco
                 log.warning("falha gravando amostra: %s", e)
         self.bkt = None
+        self.bucket = None  # senao a proxima amostra no mesmo bloco acharia bkt=None
 
     def _new_session(self, t):
         self.session = {"start": t, "max": 0.0, "max_ts": None, "peak": 0.0}
@@ -458,13 +474,18 @@ class Wind:
         if g3 > self.today["max"]:
             self.today["max"], self.today["max_ts"] = g3, t
         if g3 > self.record["v"]:
-            first = self.record["v"] > 0
-            self.record.update({"v": g3, "ts": t})
-            if self.pos:
-                self.record["lat"], self.record["lon"] = self.pos
+            # So comemora quando bate um recorde de uma sessao anterior (na primeira sessao
+            # de todas o recorde sobe a cada rajada e nao e novidade). Na mesma subida,
+            # anuncia de novo so a cada +0,5 no.
+            prev_ts = self.record.get("ts")
+            climbing = self.record.get("_ann_sess") == s["start"]
+            eligible = climbing or (prev_ts is not None and prev_ts < s["start"])
+            lat, lon = self.pos if self.pos else (None, None)
+            self.record.update({"v": g3, "ts": t, "lat": lat, "lon": lon})
             self.record_dirty = True
-            if first and g3 - self.record.get("_announced", 0) > 0.5:
+            if eligible and (not climbing or g3 - self.record.get("_announced", 0) > 0.5):
                 self.record["_announced"] = g3
+                self.record["_ann_sess"] = s["start"]
                 self.new_events.append({"type": "record", "ts": t, "v": round(g3, 1)})
 
     # ---- manutencao periodica (thread principal)
@@ -476,7 +497,6 @@ class Wind:
             # fecha o bloco de 5 s se parou de chegar dado
             if self.bkt and time.time() - self.last_t > 6:
                 self._flush_bucket()
-                self.bucket = None
 
     # ---- leitura
     def active(self, now=None):
@@ -484,11 +504,11 @@ class Wind:
         return self.last_t > 0 and now - self.last_t < CFG["stale_s"]
 
     def streaming(self, now=None):
-        """Fluxo continuo de verdade (>= 5 amostras nos ultimos 3 s).
+        """Fluxo continuo de verdade (>= 3 amostras nos ultimos 5 s; serve pra fonte de 1 Hz).
         Evita abrir a tela por causa de um valor antigo que o SignalK reenvia ao reconectar."""
         now = now or time.time()
         with self.lock:
-            return sum(1 for x in self.recent if now - x <= 3.0) >= 5
+            return sum(1 for x in self.recent if now - x <= 5.0) >= 3
 
     def live(self):
         with self.lock:
@@ -523,8 +543,8 @@ class Wind:
                     devs.append(d)
                 swing = {
                     "mean": round(math.degrees(cm), 1),
-                    "min": round(math.degrees(cm + min(devs)), 1),
-                    "max": round(math.degrees(cm + max(devs)), 1),
+                    "min": round(norm180(math.degrees(cm + min(devs))), 1),
+                    "max": round(norm180(math.degrees(cm + max(devs))), 1),
                 }
             rec = {k: v for k, v in self.record.items() if not k.startswith("_")}
             st = {
@@ -592,15 +612,18 @@ def signalk_reader(wind, stop):
                         p, val = pv.get("path"), pv.get("value")
                         if val is None:
                             continue
-                        if p == "environment.wind.speedApparent":
-                            sp = float(val)
-                        elif p == "environment.wind.angleApparent":
-                            an = float(val)
-                        elif p == "navigation.position" and isinstance(val, dict):
-                            if val.get("latitude") is not None:
-                                wind.on_pos(float(val["latitude"]), float(val["longitude"]))
-                        elif p == "navigation.speedOverGround":
-                            wind.on_sog(float(val))
+                        try:  # um valor estranho nao pode derrubar a conexao
+                            if p == "environment.wind.speedApparent":
+                                sp = float(val)
+                            elif p == "environment.wind.angleApparent":
+                                an = float(val)
+                            elif p == "navigation.position" and isinstance(val, dict):
+                                if val.get("latitude") is not None and val.get("longitude") is not None:
+                                    wind.on_pos(float(val["latitude"]), float(val["longitude"]))
+                            elif p == "navigation.speedOverGround":
+                                wind.on_sog(float(val))
+                        except (TypeError, ValueError):
+                            log.debug("valor ignorado em %s: %r", p, val)
                     if sp is not None or an is not None:
                         if too_old(upd.get("timestamp")):
                             continue  # valor em cache, nao e vento de agora
@@ -905,6 +928,7 @@ def make_handler(wind, store, kiosk):
             self.wfile.flush()
 
         def _stream(self):
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
