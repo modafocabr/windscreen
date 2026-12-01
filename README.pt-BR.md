@@ -1,0 +1,152 @@
+# windscreen: tela de vento pra tempestade, no Signal K
+
+*[English version](README.md)*
+
+Uma tela de vento em tela cheia pro Raspberry Pi com **Signal K / OpenPlotter**, feita pra quando você está fundeado, ventando forte, e não quer sair lá fora pra olhar o instrumento.
+
+**Ela abre sozinha na telinha quando você liga o instrumento de vento, não deixa a tela apagar enquanto chega dado, e fecha quando você desliga.** E ainda guarda o histórico de rajadas e os recordes, pra mostrar pros amigos o que o barco aguentou. 😄
+
+Feito a bordo do veleiro *Sailing Utopia* (Skysail 39), com um NASA Clipper Tactical Wind, um Raspberry Pi 4 e a DSI oficial de 7".
+
+![Dia](docs/img/screen-day.png)
+
+| Modo noite (automático depois do pôr do sol) | Hall da fama |
+|---|---|
+| ![Noite](docs/img/screen-night.png) | ![Hall da fama](docs/img/hall-of-fame.png) |
+
+![A bordo](docs/img/real-dsi-night.jpg)
+
+<img src="docs/img/phone-portrait.png" width="260" alt="Celular em pé">
+
+> **Vai ligar um NASA Clipper no Signal K?** Comece pelo **[guia do NASA Clipper Tactical](docs/nasa-clipper-tactical-nmea.pt-BR.md)**. Lá está exatamente qual interface funcionou (e quais não), e por quê.
+
+## O que tem
+
+- **Velocidade do vento gigante** ao vivo (suavizada, entrada a 10 Hz), com **força Beaufort** e nome, mais tendência (aumentando / estável / diminuindo).
+- **Mostrador do ângulo aparente** com setores de bolina vermelho/verde, agulha colorida por bordo, e uma faixa mostrando **o quanto o barco girou no fundeio** nos últimos 10 min.
+- **Rajada (10 min)** pelo critério da OMM: a maior média de 3 segundos, não um pico isolado. Também **média 10 min**, **média 2 min**, **máximo da sessão** e **recorde histórico** (o máximo do dia está na API).
+- **Gráfico** de 15 min / 1 h / 6 h / 24 h: média em linha, rajada em faixa e linha de referência do máximo da sessão, com tooltip no toque.
+- **Mini-gráficos** de 15 min do ângulo e da média.
+- Selo **"fundeado · aparente ≈ real"** quando o SOG do GPS está perto de zero.
+- **Hall da fama**: o recorde histórico (data, hora, posição, Beaufort, pico instantâneo) e os **30 dias mais ventosos**.
+- Banner **"NOVO RECORDE"** (com troféu) quando a tempestade bate a marca ([print](docs/img/new-record.png)).
+- **Modo noite vermelho**, ligado sozinho pela **altura do sol** calculada com a posição do GPS (ou forçado em dia/noite). Sem GPS, usa uma posição fixa de reserva (40,7° N, 8,5° E, Sardenha), definida no `static/index.html`.
+- **Kiosk que acompanha o instrumento**: chegou dado → o Chromium abre em tela cheia no monitor certo (achado pelo `xrandr`) e o X fica acordado; parou por ~30 s → fecha e volta o apagar normal da tela.
+- Também na rede: `http://<pi>:8099/` no celular ou tablet. **Layout responsivo único**: o mesmo código se ajusta a DSI, TV, tablet e celular, deitado ou em pé (em pé os blocos empilham na largura toda).
+- **Armazenamento**: blocos de 5 s em SQLite (1 ano por padrão) + **resumo diário permanente**, então os recordes nunca se perdem.
+- **Sem dependências**: só a biblioteca padrão do Python 3.7+ e um HTML único. Funciona offline no mar.
+
+## Hardware
+
+O que usamos (qualquer coisa que coloque `environment.wind.*` no Signal K deve funcionar):
+
+| Peça | A nossa |
+|---|---|
+| Sensor de vento | NASA Marine Clipper Tactical Wind (TWS-1, 3 fios) |
+| Interface NMEA | **Waveshare USB TO RS485/422 Isolated Converter, SKU 23949**. Veja o [guia](docs/nasa-clipper-tactical-nmea.pt-BR.md) |
+| Computador | Raspberry Pi 4 Model B, OpenPlotter (Raspberry Pi OS, X11/LXDE) |
+| Servidor | Signal K server |
+| Tela | Tela touch DSI oficial de 7" (800×480), junto com uma TV 12 V Cello C2224WS-TRAV no HDMI (1920×1080) |
+| GPS (opcional) | Qualquer coisa que mande `navigation.position` / `speedOverGround`. O nosso: AIS McMurdo Smartfind M10, entrando no Signal K pelo HAT GeDaD MCS v1.5; o mesmo M10 também alimenta o display do NASA (por um MiniPlex-41BT) pro vento real. Veja [o guia, seção 5](docs/nasa-clipper-tactical-nmea.pt-BR.md#5-gps-vento-real-no-display-e-posição-pro-windscreen) |
+
+## Como funciona
+
+![Sistema](docs/img/system.svg)
+
+```
+NASA TWS-1 ──NMEA 0183──▶ Waveshare (isolado) ──USB──▶ Signal K ◀── MCS (ttySC3) ◀── GPS do M10 (opcional)
+                                                         │ websocket (environment.wind.*, navigation.*)
+                                                         ▼
+                                                   windscreen.py ── SQLite (histórico, recordes)
+                                                    │        │
+                        HTTP + Server-Sent Events ◀─┘        └─▶ Chromium kiosk na DSI
+                        (página na :8099)                        + flag /dev/shm/wind_active
+```
+
+O `windscreen.py` roda como serviço systemd. Ele assina o Signal K por WebSocket, calcula as estatísticas, grava o histórico e serve a página. Quando o vento está chegando há ~2 s, ele cria `/dev/shm/wind_active`, acorda o X (`xset s reset`, `xset dpms force on`, repetidos a cada 10 s) e abre o Chromium em kiosk no monitor configurado. Uns 30 s depois que o dado para, ele fecha o navegador e remove o flag.
+
+Com duas telas, ligar/desligar a TV HDMI muda o layout: o windscreen percebe (a cada 3 s), reabre o kiosk no monitor certo e prende o touch nele de novo.
+
+Um valor velho que o Signal K reenvia ao reconectar **não** abre a tela. É preciso fluxo de verdade (≥5 amostras em 3 s, com timestamp recente).
+
+## Instalação
+
+No Pi, com o usuário do desktop (ex.: `pi`):
+
+```bash
+git clone https://github.com/modafocabr/windscreen.git
+cd windscreen
+bash install.sh
+```
+
+O instalador:
+- copia o app pra `~/windscreen`,
+- cria e inicia o `windscreen.service`,
+- cria o `~/windscreen/windscreen.env` a partir do exemplo,
+- se você usa o script opcional de backlight `~/screen-idle.sh` ([tools/screen-idle.sh](tools/screen-idle.sh)), ajusta ele pra nunca apagar a tela enquanto a tela de vento estiver aberta (com backup). O instalador não instala esse script: copie pra `~/screen-idle.sh` e siga as notas no começo dele (autostart, `xprintidle`, caminho do backlight).
+
+Log: `journalctl -u windscreen -f` · Remover: `bash uninstall.sh` (mantém o histórico).
+
+### Requisitos
+
+- Signal K recebendo o vento em `environment.wind.speedApparent` / `angleApparent`. O windscreen conecta sem login, então, se a segurança do Signal K estiver ligada, o "Allow Readonly Access" precisa estar ativo.
+- Desktop em **X11**. Wayland (o padrão do Raspberry Pi OS Bookworm) não é suportado, porque o kiosk depende de `xrandr`, `xset` e `xinput`. Pra trocar: `sudo raspi-config` → Advanced Options → Wayland → X11.
+- Python 3.7+, `chromium-browser` (ou `chromium`), `xset` e `xrandr` (x11-xserver-utils), e `xinput` pro mapeamento do touch. O instalador avisa se faltar alguma coisa.
+
+### Configuração
+
+Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windscreen`:
+
+| Variável | Padrão | |
+|---|---|---|
+| `WS_MONITOR` | `DSI` | monitor onde abrir (procurado no `xrandr --listmonitors`) |
+| `WS_GEOMETRY` | *(auto)* | força `x,y,larg,alt` |
+| `WS_TOUCH` | `ft5x06` | touch preso nesse monitor (reaplicado quando o layout muda); vazio = não mexe no touch |
+| `WS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X, pra ele nunca apagar o painel; o apagar fica só com o backlight |
+| `WS_KIOSK` | `1` | `0` = não abre navegador, só serve a página |
+| `WS_HTTP_PORT` | `8099` | |
+| `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
+| `WS_RETENTION_DAYS` | `365` | histórico detalhado; o resumo diário é eterno |
+| `WS_FLAG` | `/dev/shm/wind_active` | flag pros seus próprios scripts |
+| `WS_DB` | `~/windscreen/wind.db` | banco SQLite |
+| `WS_DISPLAY` / `WS_XAUTHORITY` | `:0` / `~/.Xauthority` | display do X usado pelo kiosk e pelas ferramentas do X |
+| `WS_PROFILE` | `~/.windscreen-chromium` | perfil do Chromium do kiosk |
+
+## API
+
+| Endpoint | |
+|---|---|
+| `GET /api/state` | valores atuais, rajada/média, sessão, dia, recorde, giro, posição |
+| `GET /api/history?range=15m\|1h\|6h\|24h` | séries reduzidas (média, rajada, ângulo) |
+| `GET /api/top` | recorde + 30 dias mais ventosos |
+| `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) e `state` (1 Hz) |
+| `POST /api/dismiss` | fecha o kiosk até o próximo ciclo do instrumento |
+
+Use `?theme=day|night` pra forçar o tema e `?testebanner` pra ver o banner de recorde.
+
+## Testar sem barco
+
+```bash
+python3 tools/sim_signalk.py 3000 &                         # Signal K falso, com rajadas
+WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active python3 windscreen.py
+# abra http://localhost:8099/
+```
+
+## Observações
+
+- O vento é **aparente**. Sem sensor de proa (bússola), não dá pra ter a direção do vento real. Fundeado, aparente ≈ real.
+- Rajada = maior média de 3 s em 10 min (critério OMM); "pico" = maior amostra isolada.
+- **DSI oficial de 7" e o apagar do X:** no nosso Pi, o protetor de tela/DPMS do X (600 s) apagava a imagem mesmo com o backlight aceso, e o touch parava de responder com `edt_ft5x06 ... error: -121` no `dmesg`. A nossa suspeita é que o controlador do touch perde energia quando o DRM desliga o painel. Por isso o windscreen desliga o DPMS do X por padrão (`WS_NO_DPMS=1`) e deixa o apagar só pro backlight. (Depois descobrimos que o nosso touch também tinha defeito de hardware, então rodamos com o módulo `edt_ft5x06` na blacklist e usamos mouse.)
+- O recorde é tão bom quanto o seu sensor e a instalação dele no mastro. 😉
+
+## Referências
+
+- Definição de rajada: OMM, "valor máximo, no ciclo de observação, da média móvel de 3 segundos da velocidade do vento" ([WMO OSCAR, wind gust](https://space.oscar.wmo.int/variables/view/wind_gust); veja também o [WMO Guide to Instruments and Methods of Observation, WMO-No. 8](https://community.wmo.int/node/37733)).
+- Altura do sol pro modo noite automático: [NOAA GML, General Solar Position Calculations](https://gml.noaa.gov/grad/solcalc/solareqns.PDF) (equações de baixa precisão, mais que suficientes pra dia/noite).
+- Limites da escala Beaufort em nós: [Met Office, Beaufort wind force scale](https://metoffice.gov.uk/guide/weather/marine/beaufort-scale).
+- Caminhos do Signal K usados (`environment.wind.*`, `navigation.position`, `navigation.speedOverGround`): [especificação do Signal K](https://signalk.org/specification/latest/).
+- Tudo sobre a fiação do NASA e as interfaces que testamos: [guia do NASA Clipper Tactical](docs/nasa-clipper-tactical-nmea.pt-BR.md#7-referências), com as referências dele.
+
+## Licença
+
+MIT, © Matheus Rocha, veleiro *Sailing Utopia*.

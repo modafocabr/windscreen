@@ -1,0 +1,5 @@
+wind.db
+wind.db-*
+windscreen.env
+__pycache__/
+*.pyc

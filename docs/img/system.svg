@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" font-family="DejaVu Sans, Arial, sans-serif" font-size="12">
+  <rect width="960" height="560" fill="#ffffff"/>
+  <text x="20" y="30" font-size="17" font-weight="700" fill="#191919">Everything the wind project touches (S/V Sailing Utopia)</text>
+  <g font-size="11" fill="#555">
+    <line x1="600" y1="22" x2="630" y2="22" stroke="#2a6fd6" stroke-width="3"/><text x="636" y="26">wind (MWV)</text>
+    <line x1="715" y1="22" x2="745" y2="22" stroke="#2f9e44" stroke-width="3"/><text x="751" y="26">GPS (RMC/GGA)</text>
+    <line x1="860" y1="22" x2="890" y2="22" stroke="#555" stroke-width="4"/><text x="896" y="26">USB</text>
+  </g>
+
+  <!-- ===== wind side ===== -->
+  <rect x="20" y="60" width="170" height="60" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="105" y="85" text-anchor="middle" font-weight="700">TWS-1 masthead</text>
+  <text x="105" y="103" text-anchor="middle" fill="#555" font-size="11">NASA Clipper Tactical</text>
+
+  <rect x="20" y="150" width="170" height="56" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="105" y="174" text-anchor="middle" font-weight="700">Victron 12 V, isolated</text>
+  <text x="105" y="192" text-anchor="middle" fill="#555" font-size="11">Orion-Tr 12/12-9A (110W)</text>
+
+  <rect x="250" y="60" width="220" height="170" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="360" y="84" text-anchor="middle" font-weight="700">NASA connector assembly</text>
+  <text x="264" y="108">red +12 V · black 0 V</text>
+  <text x="264" y="128" fill="#2a6fd6" font-weight="700">blue = wind out (MWV)</text>
+  <text x="264" y="158" fill="#2f9e44" font-weight="700">"NMEA INPUT FROM</text>
+  <text x="264" y="174" fill="#2f9e44" font-weight="700">LOG OR GPS"</text>
+  <text x="264" y="200" fill="#555" font-size="11">+ Clipper True Wind display</text>
+  <text x="264" y="216" fill="#555" font-size="11">(apparent + true wind)</text>
+
+  <line x1="190" y1="90" x2="250" y2="124" stroke="#2a6fd6" stroke-width="3"/>
+  <path d="M190 178 C220 178 225 104 250 104" stroke="#d33" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+
+  <rect x="530" y="60" width="180" height="90" rx="8" fill="#eef7ee" stroke="#2f9e44" stroke-width="1.5"/>
+  <text x="620" y="84" text-anchor="middle" font-weight="700">Waveshare USB TO</text>
+  <text x="620" y="100" text-anchor="middle" font-weight="700">RS485/422 (isolated)</text>
+  <text x="620" y="120" text-anchor="middle" fill="#555" font-size="11">blue → RB · black → PE</text>
+  <text x="620" y="136" text-anchor="middle" fill="#555" font-size="11">RA jumpered to PE · 4800</text>
+  <line x1="470" y1="124" x2="530" y2="105" stroke="#2a6fd6" stroke-width="3"/>
+
+  <!-- ===== Pi ===== -->
+  <rect x="760" y="60" width="180" height="300" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="850" y="84" text-anchor="middle" font-weight="700">Raspberry Pi 4</text>
+  <text x="850" y="100" text-anchor="middle" fill="#555" font-size="11">OpenPlotter</text>
+  <rect x="775" y="112" width="150" height="58" rx="6" fill="#fff" stroke="#ccd3db"/>
+  <text x="850" y="132" text-anchor="middle" font-weight="700">Signal K</text>
+  <text x="850" y="148" text-anchor="middle" fill="#2a6fd6" font-size="11">wind: /dev/ttyOP_wind</text>
+  <text x="850" y="163" text-anchor="middle" fill="#2f9e44" font-size="11">GPS: /dev/ttySC3</text>
+  <rect x="775" y="178" width="150" height="92" rx="6" fill="#fff" stroke="#ccd3db"/>
+  <text x="850" y="197" text-anchor="middle" font-weight="700">windscreen</text>
+  <text x="850" y="213" text-anchor="middle" fill="#555" font-size="11">wind: speed, angle</text>
+  <text x="850" y="228" text-anchor="middle" fill="#555" font-size="11">position: night mode,</text>
+  <text x="850" y="243" text-anchor="middle" fill="#555" font-size="11">record location</text>
+  <text x="850" y="258" text-anchor="middle" fill="#555" font-size="11">SOG: "at anchor" badge</text>
+  <rect x="775" y="278" width="150" height="70" rx="6" fill="#fff" stroke="#ccd3db"/>
+  <text x="850" y="297" text-anchor="middle" font-weight="700">GeDaD MCS v1.5</text>
+  <text x="850" y="313" text-anchor="middle" fill="#555" font-size="11">HAT, serial /dev/ttySC3</text>
+  <text x="850" y="328" text-anchor="middle" fill="#555" font-size="11">RS-422 · 38400</text>
+  <line x1="710" y1="105" x2="760" y2="105" stroke="#555" stroke-width="4"/>
+  <text x="735" y="97" text-anchor="middle" font-size="10" fill="#555">USB</text>
+
+  <rect x="760" y="390" width="180" height="70" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="850" y="414" text-anchor="middle" font-weight="700">Screens</text>
+  <text x="850" y="432" text-anchor="middle" fill="#555" font-size="11">7" DSI (kiosk) · Cello TV (HDMI)</text>
+  <text x="850" y="448" text-anchor="middle" fill="#555" font-size="11">+ phones/tablets on :8099</text>
+  <line x1="850" y1="360" x2="850" y2="390" stroke="#555" stroke-width="2"/>
+
+  <!-- ===== GPS side ===== -->
+  <rect x="20" y="290" width="200" height="110" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="120" y="314" text-anchor="middle" font-weight="700">McMurdo Smartfind M10</text>
+  <text x="120" y="330" text-anchor="middle" fill="#555" font-size="11">AIS class B + GPS</text>
+  <text x="120" y="346" text-anchor="middle" fill="#555" font-size="11">(GPS antenna AMEC GA-22)</text>
+  <text x="34" y="372" font-size="11" fill="#2f9e44" font-weight="700">#1 gray/yellow · 4800</text>
+  <text x="34" y="390" font-size="11" fill="#2f9e44" font-weight="700">#2 brown/blue · 38400</text>
+
+  <rect x="300" y="300" width="230" height="130" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="415" y="324" text-anchor="middle" font-weight="700">ShipModul MiniPlex-41BT</text>
+  <text x="415" y="340" text-anchor="middle" fill="#555" font-size="11">Hub mode</text>
+  <text x="314" y="364" font-size="11">In1 ← M10 #1 (4800)</text>
+  <text x="314" y="382" font-size="11">Out2 A → NASA GPS input</text>
+  <text x="314" y="400" font-size="11">Out2 B → NASA 0 V</text>
+  <text x="314" y="418" font-size="11" fill="#777">Out2 also: ICOM IC-M423G GPS in</text>
+
+  <path d="M220 368 C260 368 270 364 300 364" stroke="#2f9e44" stroke-width="3" fill="none"/>
+  <path d="M415 300 L415 270 C415 250 360 250 360 230" stroke="#2f9e44" stroke-width="3" fill="none"/>
+  <text x="422" y="262" fill="#2f9e44" font-size="11" font-weight="700">true wind on the display</text>
+  <path d="M120 400 L120 456 L720 456 C750 456 745 313 775 313" stroke="#2f9e44" stroke-width="3" fill="none"/>
+  <text x="300" y="474" fill="#2f9e44" font-size="11" font-weight="700">M10 #2 → MCS ttySC3 (position, SOG, AIS)</text>
+
+  <!-- notes -->
+  <rect x="20" y="490" width="920" height="56" rx="8" fill="#fff8e6" stroke="#e0b040"/>
+  <text x="34" y="512" font-size="12">• Wind reaches the Pi only through the Waveshare. The MiniPlex is not connected to the Pi; it only distributes GPS at 4800.</text>
+  <text x="34" y="532" font-size="12">• GPS is optional for windscreen: without it, night mode uses a fixed position and the "at anchor" badge stays off.</text>
+</svg>

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" font-family="DejaVu Sans, Arial, sans-serif" font-size="13">
+  <rect width="960" height="470" fill="#ffffff"/>
+  <text x="20" y="30" font-size="17" font-weight="700" fill="#191919">NASA Clipper Tactical Wind (TWS-1, 3-wire) → Signal K</text>
+
+  <!-- masthead -->
+  <rect x="20" y="60" width="170" height="70" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="105" y="88" text-anchor="middle" font-weight="700">TWS-1 masthead</text>
+  <text x="105" y="108" text-anchor="middle" fill="#555">sensor (20 m cable)</text>
+
+  <!-- junction block -->
+  <rect x="270" y="60" width="190" height="150" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="365" y="84" text-anchor="middle" font-weight="700" font-size="12">NASA connector assembly</text>
+  <circle cx="290" cy="110" r="6" fill="#d33"/><text x="304" y="114">red  = +12 V</text>
+  <circle cx="290" cy="140" r="6" fill="#222"/><text x="304" y="144">black = 0 V / NMEA ref</text>
+  <circle cx="290" cy="170" r="6" fill="#2a6fd6"/><text x="304" y="174">blue = NMEA out (MWV)</text>
+  <text x="365" y="198" text-anchor="middle" fill="#777" font-size="11">10 Hz · 4800 baud · single-ended</text>
+
+  <line x1="190" y1="95" x2="270" y2="110" stroke="#d33" stroke-width="3"/>
+  <line x1="190" y1="102" x2="270" y2="140" stroke="#222" stroke-width="3"/>
+  <line x1="190" y1="110" x2="270" y2="170" stroke="#2a6fd6" stroke-width="3"/>
+
+  <!-- power -->
+  <rect x="20" y="170" width="170" height="60" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="105" y="196" text-anchor="middle" font-weight="700">12 V supply</text>
+  <text x="105" y="214" text-anchor="middle" fill="#555" font-size="11">Victron Orion-Tr 12/12-9A</text>
+  <path d="M190 190 C230 190 240 110 270 110" stroke="#d33" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+  <path d="M190 210 C235 210 245 140 270 140" stroke="#222" stroke-width="2" fill="none" stroke-dasharray="5 4"/>
+
+  <!-- display -->
+  <rect x="270" y="260" width="190" height="80" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="365" y="286" text-anchor="middle" font-weight="700">Clipper True Wind display</text>
+  <text x="365" y="306" text-anchor="middle" fill="#555" font-size="11">keeps working in parallel</text>
+  <text x="365" y="324" text-anchor="middle" fill="#555" font-size="11">(GPS via MiniPlex → true wind)</text>
+  <line x1="300" y1="210" x2="300" y2="260" stroke="#2a6fd6" stroke-width="2"/>
+  <line x1="320" y1="210" x2="320" y2="260" stroke="#222" stroke-width="2"/>
+
+  <!-- waveshare -->
+  <rect x="540" y="60" width="200" height="190" rx="8" fill="#eef7ee" stroke="#2f9e44" stroke-width="1.5"/>
+  <text x="640" y="84" text-anchor="middle" font-weight="700">Waveshare USB TO</text>
+  <text x="640" y="101" text-anchor="middle" font-weight="700">RS485/422 (isolated)</text>
+  <text x="640" y="118" text-anchor="middle" fill="#555" font-size="11">SKU 23949 · FT232RL + SP485EEN</text>
+  <text x="640" y="140" text-anchor="middle" fill="#555" font-size="11">120 Ω termination: OFF</text>
+  <text x="640" y="156" text-anchor="middle" fill="#555" font-size="11">(RA–RB measured open = OK)</text>
+  <g font-weight="700">
+    <rect x="556" y="170" width="30" height="22" rx="4" fill="#fff" stroke="#2f9e44"/><text x="571" y="186" text-anchor="middle" font-size="11">PE</text>
+    <rect x="590" y="170" width="30" height="22" rx="4" fill="#fff" stroke="#ccc"/><text x="605" y="186" text-anchor="middle" font-size="11" fill="#aaa">TA</text>
+    <rect x="624" y="170" width="30" height="22" rx="4" fill="#fff" stroke="#ccc"/><text x="639" y="186" text-anchor="middle" font-size="11" fill="#aaa">TB</text>
+    <rect x="658" y="170" width="30" height="22" rx="4" fill="#fff" stroke="#2f9e44"/><text x="673" y="186" text-anchor="middle" font-size="11">RA</text>
+    <rect x="692" y="170" width="30" height="22" rx="4" fill="#fff" stroke="#2f9e44"/><text x="707" y="186" text-anchor="middle" font-size="11">RB</text>
+  </g>
+  <path d="M579 192 L579 206 L673 206 L673 192" stroke="#e8590c" stroke-width="2.5" fill="none"/>
+  <text x="640" y="226" text-anchor="middle" fill="#e8590c" font-size="11" font-weight="700">jumper RA → PE</text>
+
+  <path d="M460 140 C500 140 500 290 540 290 L566 290 L566 192" stroke="#222" stroke-width="3" fill="none"/>
+  <path d="M460 170 C500 170 500 315 540 315 L707 315 L707 192" stroke="#2a6fd6" stroke-width="3" fill="none"/>
+  <text x="574" y="284" fill="#222" font-size="11" font-weight="700">black → PE</text>
+  <text x="715" y="308" fill="#2a6fd6" font-size="11" font-weight="700">blue → RB (R−)</text>
+
+  <!-- pi -->
+  <rect x="790" y="60" width="150" height="200" rx="8" fill="#f3f5f8" stroke="#8a97a6"/>
+  <text x="865" y="86" text-anchor="middle" font-weight="700">Raspberry Pi 4</text>
+  <text x="865" y="106" text-anchor="middle" fill="#555" font-size="11">/dev/ttyUSB0 (ftdi_sio)</text>
+  <text x="865" y="122" text-anchor="middle" fill="#555" font-size="11">alias /dev/ttyOP_wind</text>
+  <text x="865" y="148" text-anchor="middle" font-size="12">Signal K</text>
+  <text x="865" y="164" text-anchor="middle" fill="#555" font-size="11">NMEA 0183 · 4800</text>
+  <text x="865" y="180" text-anchor="middle" fill="#555" font-size="11">Remove NULL chars: ON</text>
+  <text x="865" y="206" text-anchor="middle" font-size="12">windscreen</text>
+  <text x="865" y="222" text-anchor="middle" fill="#555" font-size="11">→ 7" DSI kiosk</text>
+  <text x="865" y="238" text-anchor="middle" fill="#555" font-size="11">→ :8099 on the LAN</text>
+  <line x1="740" y1="110" x2="790" y2="110" stroke="#555" stroke-width="4"/>
+  <text x="765" y="102" text-anchor="middle" font-size="10" fill="#555">USB</text>
+
+  <!-- notes -->
+  <rect x="540" y="335" width="400" height="125" rx="8" fill="#fff8e6" stroke="#e0b040"/>
+  <text x="556" y="356" font-weight="700">Why this wiring</text>
+  <text x="556" y="376" font-size="12">• The blue output is single-ended and inverted vs. NMEA:</text>
+  <text x="566" y="392" font-size="12">it must go to the receiver's NEGATIVE input (RB / RX−).</text>
+  <text x="556" y="412" font-size="12">• RA (RX+) tied to PE gives the receiver a defined reference.</text>
+  <text x="556" y="430" font-size="12">• Isolation keeps the NASA's 0 V away from the Pi's ground.</text>
+  <text x="556" y="448" font-size="12">• Sentences: NUL byte + $WIMWV,…*hh, valid checksums.</text>
+
+  <rect x="20" y="370" width="440" height="80" rx="8" fill="#fdecec" stroke="#d9534f"/>
+  <text x="36" y="394" font-weight="700" fill="#a33">Did NOT work for us</text>
+  <text x="36" y="414" font-size="12">• ShipModul MiniPlex-41BT input (isolated): no $WIMWV at all</text>
+  <text x="36" y="434" font-size="12">• GeDaD MCS v1.5 RS-422 port direct: no data / disturbed display</text>
+</svg>

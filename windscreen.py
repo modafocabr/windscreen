@@ -1,0 +1,981 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+windscreen - Tela de vento / wind screen for Signal K
+Feito a bordo do veleiro Sailing Utopia / built aboard S/V Sailing Utopia
+
+- Le o vento (environment.wind.*) do SignalK via WebSocket (sem dependencias externas)
+- Calcula rajada (maior media de 3 s), media 10 min, maximos da sessao, do dia e recorde
+- Guarda historico em SQLite (blocos de 5 s)
+- Serve a pagina + API (HTTP e Server-Sent Events) na porta 8099
+- Quando o vento comeca a chegar (instrumentos ligados): cria /dev/shm/wind_active
+  (o screen-idle.sh nao apaga a tela) e abre o Chromium em kiosk no monitor configurado (DSI por padrao)
+- Quando o vento para (instrumentos desligados): fecha o Chromium e remove o flag
+
+Python 3.7+ (so biblioteca padrao).
+"""
+
+import base64
+import collections
+import datetime
+import json
+import logging
+import math
+import os
+import shutil
+import signal
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def env(name, default):
+    v = os.environ.get(name)
+    if v is None:
+        return default
+    if isinstance(default, bool):
+        return v.lower() in ("1", "true", "yes", "on")
+    if isinstance(default, int):
+        return int(v)
+    if isinstance(default, float):
+        return float(v)
+    return v
+
+
+CFG = {
+    "sk_host": env("SK_HOST", "127.0.0.1"),
+    "sk_port": env("SK_PORT", 3000),
+    "http_port": env("WS_HTTP_PORT", 8099),
+    "db": env("WS_DB", os.path.join(BASE, "wind.db")),
+    "static": os.path.join(BASE, "static"),
+    "flag": env("WS_FLAG", "/dev/shm/wind_active"),
+    "kiosk": env("WS_KIOSK", True),
+    "display": env("WS_DISPLAY", ":0"),
+    "xauthority": env("WS_XAUTHORITY", os.path.expanduser("~/.Xauthority")),
+    "browser_profile": env("WS_PROFILE", os.path.expanduser("~/.windscreen-chromium")),
+    "geometry": env("WS_GEOMETRY", ""),  # x,y,w,h; vazio = acha a DSI sozinho pelo xrandr
+    "monitor": env("WS_MONITOR", "DSI"),  # nome (ou parte) do monitor da tela de vento
+    # touch: dispositivos (xinput) cujo nome contem isso sao presos ao monitor acima.
+    # Sem isso o X espalha o touch da DSI pelo desktop inteiro (DSI + TV). Vazio = nao mexe.
+    "touch": env("WS_TOUCH", "ft5x06"),
+    # Desliga o protetor de tela / DPMS do X, pra ele nunca apagar o painel. Na nossa DSI oficial
+    # de 7" o touch parava de responder depois que o X desligava o painel (edt_ft5x06 error -121).
+    # O apagar da tela fica so por conta do backlight (screen-idle.sh).
+    "no_dpms": env("WS_NO_DPMS", True),
+    "stale_s": 5.0,          # sem amostra ha mais que isso = sem sinal
+    "on_after_s": 2.0,       # sinal estavel por 2 s = instrumentos ligados
+    "off_after_s": 30.0,     # sem sinal por 30 s = instrumentos desligados
+    "session_gap_s": 120.0,  # buraco maior que isso comeca sessao nova
+    "retention_days": env("WS_RETENTION_DAYS", 365),  # historico detalhado (blocos de 5 s)
+    # o resumo diario (maior rajada de cada dia, com hora e posicao) nunca e apagado
+}
+
+KN = 1.0 / 0.514444  # m/s -> nos
+
+log = logging.getLogger("windscreen")
+
+
+# --------------------------------------------------------------------------------------
+# Cliente WebSocket minimo (RFC 6455), so o necessario pra assinar o SignalK
+# --------------------------------------------------------------------------------------
+class WSClient:
+    def __init__(self, host, port, path):
+        self.host, self.port, self.path = host, port, path
+        self.sock = None
+        self.buf = b""
+
+    def connect(self):
+        s = socket.create_connection((self.host, self.port), timeout=10)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        ).format(self.path, self.host, self.port, key)
+        s.sendall(req.encode())
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                raise ConnectionError("conexao fechada no handshake")
+            data += chunk
+        head, self.buf = data.split(b"\r\n\r\n", 1)
+        status = head.split(b"\r\n", 1)[0]
+        if b" 101 " not in status + b" ":
+            raise ConnectionError("handshake recusado: " + status.decode(errors="replace"))
+        s.settimeout(None)
+        self.sock = s
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("conexao fechada")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _send_frame(self, opcode, payload):
+        hdr = bytearray([0x80 | opcode])
+        n = len(payload)
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr += struct.pack("!H", n)
+        else:
+            hdr.append(0x80 | 127)
+            hdr += struct.pack("!Q", n)
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(hdr) + mask + masked)
+
+    def send_text(self, text):
+        self._send_frame(0x1, text.encode())
+
+    def recv_text(self):
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            fin, op = b1 & 0x80, b1 & 0x0F
+            n = b2 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8))[0]
+            mask = self._read(4) if b2 & 0x80 else None
+            payload = self._read(n)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if op == 0x9:  # ping
+                self._send_frame(0xA, payload)
+                continue
+            if op == 0xA:  # pong
+                continue
+            if op == 0x8:
+                raise ConnectionError("servidor fechou o websocket")
+            parts.append(payload)
+            if fin:
+                return b"".join(parts).decode("utf-8", errors="replace")
+
+    def close(self):
+        try:
+            if self.sock:
+                self.sock.close()
+        except OSError:
+            pass
+        self.sock = None
+
+
+# --------------------------------------------------------------------------------------
+# Banco de dados
+# --------------------------------------------------------------------------------------
+class Store:
+    def __init__(self, path):
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS samples(ts INTEGER PRIMARY KEY, mean REAL, gust REAL, angle REAL, n INTEGER)"
+        )
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+        # resumo por dia: permanente
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS days(day TEXT PRIMARY KEY, gust REAL, gust_ts INTEGER, "
+            "mean_sum REAL, n INTEGER, secs INTEGER, lat REAL, lon REAL)"
+        )
+        self.db.commit()
+        self._backfill_days()
+
+    def _backfill_days(self):
+        with self.lock:
+            if self.db.execute("SELECT COUNT(*) FROM days").fetchone()[0]:
+                return
+            rows = self.db.execute(
+                "SELECT date(ts,'unixepoch','localtime') d, MAX(gust), SUM(mean), COUNT(*) FROM samples GROUP BY d"
+            ).fetchall()
+            for d, g, msum, c in rows:
+                ts = self.db.execute(
+                    "SELECT ts FROM samples WHERE date(ts,'unixepoch','localtime')=? ORDER BY gust DESC LIMIT 1", (d,)
+                ).fetchone()[0]
+                self.db.execute(
+                    "INSERT OR REPLACE INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,?,?,NULL,NULL)",
+                    (d, g, ts, msum, c, c * 5),
+                )
+            self.db.commit()
+
+    def get(self, k, default=None):
+        with self.lock:
+            r = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return json.loads(r[0]) if r else default
+
+    def put(self, k, v):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (k, json.dumps(v)))
+            self.db.commit()
+
+    def add_sample(self, ts, mean, gust, angle, n, pos=None):
+        day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        lat, lon = pos if pos else (None, None)
+        with self.lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
+                (ts, mean, gust, angle, n),
+            )
+            r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
+            if r is None:
+                self.db.execute(
+                    "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,1,5,?,?)",
+                    (day, gust, ts, mean, lat, lon),
+                )
+            else:
+                self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+1, secs=secs+5 WHERE day=?", (mean, day))
+                if gust > r[0]:
+                    self.db.execute(
+                        "UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day)
+                    )
+            self.db.commit()
+
+    def prune(self, days):
+        cut = int(time.time() - days * 86400)
+        with self.lock:
+            self.db.execute("DELETE FROM samples WHERE ts<?", (cut,))
+            self.db.commit()
+
+    def history(self, seconds, maxpts=360):
+        now = time.time()
+        step = max(5, int(math.ceil(seconds / float(maxpts) / 5.0)) * 5)
+        t0 = int((now - seconds) // step * step)
+        nb = int(math.ceil((now - t0) / float(step)))
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT ts,mean,gust,angle,n FROM samples WHERE ts>=? ORDER BY ts", (t0,)
+            ).fetchall()
+        acc = [None] * nb
+        for ts, mean, gust, angle, n in rows:
+            i = int((ts - t0) // step)
+            if i < 0 or i >= nb:
+                continue
+            a = acc[i]
+            if a is None:
+                a = acc[i] = [0.0, 0, -1.0, 0.0, 0.0]
+            n = n or 1
+            a[0] += mean * n
+            a[1] += n
+            a[2] = max(a[2], gust)
+            if angle is not None:
+                a[3] += math.sin(math.radians(angle)) * n
+                a[4] += math.cos(math.radians(angle)) * n
+        mean_l, gust_l, ang_l = [], [], []
+        for a in acc:
+            if a is None:
+                mean_l.append(None)
+                gust_l.append(None)
+                ang_l.append(None)
+            else:
+                mean_l.append(round(a[0] / a[1], 2))
+                gust_l.append(round(a[2], 2))
+                ang_l.append(round(math.degrees(math.atan2(a[3], a[4])), 1))
+        return {"t0": t0, "step": step, "mean": mean_l, "gust": gust_l, "angle": ang_l}
+
+    def day_max(self, day_start):
+        with self.lock:
+            r = self.db.execute(
+                "SELECT gust, ts FROM samples WHERE ts>=? ORDER BY gust DESC LIMIT 1", (int(day_start),)
+            ).fetchone()
+        return (r[0], r[1]) if r else (0.0, None)
+
+    def top_days(self, limit=30):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT day, gust, gust_ts, mean_sum, n, secs, lat, lon FROM days ORDER BY gust DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {"day": d, "gust": round(g, 1), "ts": ts, "mean": round(ms / n, 1) if n else None,
+             "hours": round((sc or 0) / 3600.0, 1), "lat": la, "lon": lo}
+            for d, g, ts, ms, n, sc, la, lo in rows
+        ]
+
+
+# --------------------------------------------------------------------------------------
+# Estatisticas do vento
+# --------------------------------------------------------------------------------------
+def local_midnight(t):
+    d = datetime.datetime.fromtimestamp(t)
+    return time.mktime(d.replace(hour=0, minute=0, second=0, microsecond=0).timetuple())
+
+
+class Wind:
+    def __init__(self, store):
+        self.store = store
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.seq = 0
+        self.last_t = 0.0
+        self.speed = None   # nos (instantaneo)
+        self.angle = None   # graus, -180..180, negativo = bombordo
+        self.g3 = None      # media 3 s (nos)
+        self.win3 = collections.deque()  # (t, v)
+        self.win3_sum = 0.0
+        self.secs = collections.deque(maxlen=600)  # (sec, mean, maxg3, sin, cos)
+        self.cur_sec = None
+        self.cur = None
+        self.bucket = None
+        self.bkt = None
+        self.session = None
+        self.today = None
+        self.record = store.get("record", {"v": 0.0, "ts": None, "lat": None, "lon": None, "peak": 0.0})
+        self.record_dirty = False
+        self.pos = None
+        self.sog = None
+        self.new_events = collections.deque(maxlen=10)
+        self.recent = collections.deque(maxlen=64)  # horarios das ultimas amostras
+
+    # ---- entrada de dados
+    def on_wind(self, t, speed_ms=None, angle_rad=None):
+        with self.lock:
+            if angle_rad is not None:
+                a = math.degrees(angle_rad)
+                a = (a + 180.0) % 360.0 - 180.0
+                self.angle = a
+            if speed_ms is None:
+                return
+            v = max(0.0, speed_ms * KN)
+            gap = t - self.last_t if self.last_t else 1e9
+            if gap > CFG["session_gap_s"]:
+                self._new_session(t)
+            if gap > CFG["stale_s"]:
+                self.win3.clear()
+                self.win3_sum = 0.0
+            self.last_t = t
+            self.recent.append(t)
+            self.speed = v
+            self.win3.append((t, v))
+            self.win3_sum += v
+            while self.win3 and t - self.win3[0][0] > 3.0:
+                self.win3_sum -= self.win3.popleft()[1]
+            g3 = self.win3_sum / len(self.win3)
+            covered = t - self.win3[0][0] >= 2.5
+            self.g3 = g3
+            self._accum_sec(t, v, g3 if covered else None)
+            self._accum_bucket(t, v, g3 if covered else None)
+            self._update_max(t, v, g3 if covered else None)
+            self.seq += 1
+            self.cond.notify_all()
+
+    def on_pos(self, lat, lon):
+        with self.lock:
+            self.pos = (lat, lon)
+
+    def on_sog(self, sog_ms):
+        with self.lock:
+            self.sog = sog_ms * KN
+
+    # ---- agregacoes
+    def _ang_sc(self):
+        if self.angle is None:
+            return 0.0, 0.0
+        r = math.radians(self.angle)
+        return math.sin(r), math.cos(r)
+
+    def _accum_sec(self, t, v, g3):
+        sec = int(t)
+        if self.cur_sec != sec:
+            if self.cur is not None and self.cur[1] > 0:
+                s, n, mx, si, co = self.cur
+                self.secs.append((self.cur_sec, s / n, mx, si, co))
+            self.cur_sec = sec
+            self.cur = [0.0, 0, -1.0, 0.0, 0.0]
+        c = self.cur
+        c[0] += v
+        c[1] += 1
+        if g3 is not None:
+            c[2] = max(c[2], g3)
+        si, co = self._ang_sc()
+        c[3] += si
+        c[4] += co
+
+    def _accum_bucket(self, t, v, g3):
+        b = int(t) // 5 * 5
+        if self.bucket != b:
+            self._flush_bucket()
+            self.bucket = b
+            self.bkt = [0.0, 0, -1.0, 0.0, 0.0]
+        k = self.bkt
+        k[0] += v
+        k[1] += 1
+        if g3 is not None:
+            k[2] = max(k[2], g3)
+        si, co = self._ang_sc()
+        k[3] += si
+        k[4] += co
+
+    def _flush_bucket(self):
+        if self.bkt and self.bkt[1] > 0:
+            s, n, mx, si, co = self.bkt
+            mean = s / n
+            gust = mx if mx >= 0 else mean
+            ang = math.degrees(math.atan2(si, co)) if (si or co) else None
+            try:
+                self.store.add_sample(self.bucket, round(mean, 3), round(gust, 3), ang, n, self.pos)
+            except Exception as e:  # nunca derruba a leitura por causa do disco
+                log.warning("falha gravando amostra: %s", e)
+        self.bkt = None
+
+    def _new_session(self, t):
+        self.session = {"start": t, "max": 0.0, "max_ts": None, "peak": 0.0}
+        self.secs.clear()
+        self.cur = None
+        self.cur_sec = None
+        self.new_events.append({"type": "session", "ts": t})
+
+    def _update_max(self, t, v, g3):
+        # dia
+        mid = local_midnight(t)
+        if not self.today or self.today["day"] != mid:
+            v0, ts0 = self.store.day_max(mid)
+            self.today = {"day": mid, "max": v0 or 0.0, "max_ts": ts0}
+        s = self.session
+        if v > s["peak"]:
+            s["peak"] = v
+        if v > self.record.get("peak", 0.0):
+            self.record["peak"] = v
+            self.record_dirty = True
+        if g3 is None:
+            return
+        if g3 > s["max"]:
+            s["max"], s["max_ts"] = g3, t
+        if g3 > self.today["max"]:
+            self.today["max"], self.today["max_ts"] = g3, t
+        if g3 > self.record["v"]:
+            first = self.record["v"] > 0
+            self.record.update({"v": g3, "ts": t})
+            if self.pos:
+                self.record["lat"], self.record["lon"] = self.pos
+            self.record_dirty = True
+            if first and g3 - self.record.get("_announced", 0) > 0.5:
+                self.record["_announced"] = g3
+                self.new_events.append({"type": "record", "ts": t, "v": round(g3, 1)})
+
+    # ---- manutencao periodica (thread principal)
+    def tick(self):
+        with self.lock:
+            if self.record_dirty:
+                self.store.put("record", self.record)
+                self.record_dirty = False
+            # fecha o bloco de 5 s se parou de chegar dado
+            if self.bkt and time.time() - self.last_t > 6:
+                self._flush_bucket()
+                self.bucket = None
+
+    # ---- leitura
+    def active(self, now=None):
+        now = now or time.time()
+        return self.last_t > 0 and now - self.last_t < CFG["stale_s"]
+
+    def streaming(self, now=None):
+        """Fluxo continuo de verdade (>= 5 amostras nos ultimos 3 s).
+        Evita abrir a tela por causa de um valor antigo que o SignalK reenvia ao reconectar."""
+        now = now or time.time()
+        with self.lock:
+            return sum(1 for x in self.recent if now - x <= 3.0) >= 5
+
+    def live(self):
+        with self.lock:
+            return {
+                "seq": self.seq,
+                "t": self.last_t,
+                "s": None if self.speed is None else round(self.speed, 2),
+                "a": None if self.angle is None else round(self.angle, 1),
+                "g3": None if self.g3 is None else round(self.g3, 2),
+            }
+
+    def state(self, extra=None):
+        now = time.time()
+        with self.lock:
+            secs = list(self.secs)
+            if self.cur and self.cur[1]:
+                s, n, mx, si, co = self.cur
+                secs.append((self.cur_sec, s / n, mx, si, co))
+            secs = [x for x in secs if now - x[0] <= 600]
+            gust10 = max((x[2] for x in secs), default=None)
+            mean10 = (sum(x[1] for x in secs) / len(secs)) if secs else None
+            mean2 = [x[1] for x in secs if now - x[0] <= 120]
+            mean2 = sum(mean2) / len(mean2) if mean2 else None
+            swing = None
+            angs = [(x[3], x[4]) for x in secs if x[3] or x[4]]
+            if angs:
+                cm = math.atan2(sum(a for a, _ in angs), sum(b for _, b in angs))
+                devs = []
+                for si, co in angs:
+                    d = math.atan2(si, co) - cm
+                    d = (d + math.pi) % (2 * math.pi) - math.pi
+                    devs.append(d)
+                swing = {
+                    "mean": round(math.degrees(cm), 1),
+                    "min": round(math.degrees(cm + min(devs)), 1),
+                    "max": round(math.degrees(cm + max(devs)), 1),
+                }
+            rec = {k: v for k, v in self.record.items() if not k.startswith("_")}
+            st = {
+                "now": now,
+                "active": self.active(now),
+                "last_t": self.last_t,
+                "speed": self.speed,
+                "angle": self.angle,
+                "g3": self.g3,
+                "gust10": gust10,
+                "mean10": mean10,
+                "mean2": mean2,
+                "swing": swing,
+                "session": dict(self.session) if self.session else None,
+                "today": dict(self.today) if self.today else None,
+                "record": rec,
+                "pos": self.pos,
+                "sog": self.sog,
+                "events": list(self.new_events),
+            }
+        if extra:
+            st.update(extra)
+        return st
+
+
+# --------------------------------------------------------------------------------------
+# Leitura do SignalK
+# --------------------------------------------------------------------------------------
+def too_old(ts, limit=30.0):
+    """True se o timestamp ISO do SignalK tiver mais que `limit` s (dado velho do cache)."""
+    if not ts or not isinstance(ts, str):
+        return False
+    try:
+        t = ts.rstrip("Z").split(".")[0]
+        dt = datetime.datetime.strptime(t, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+        return time.time() - dt.timestamp() > limit
+    except ValueError:
+        return False
+
+
+def signalk_reader(wind, stop):
+    path = "/signalk/v1/stream?subscribe=none"
+    sub = {
+        "context": "vessels.self",
+        "subscribe": [
+            {"path": "environment.wind.speedApparent", "policy": "instant"},
+            {"path": "environment.wind.angleApparent", "policy": "instant"},
+            {"path": "navigation.position", "period": 10000, "policy": "fixed"},
+            {"path": "navigation.speedOverGround", "period": 2000, "policy": "fixed"},
+        ],
+    }
+    delay = 2
+    while not stop.is_set():
+        ws = WSClient(CFG["sk_host"], CFG["sk_port"], path)
+        try:
+            ws.connect()
+            ws.send_text(json.dumps(sub))
+            log.info("conectado ao SignalK %s:%s", CFG["sk_host"], CFG["sk_port"])
+            delay = 2
+            while not stop.is_set():
+                msg = json.loads(ws.recv_text())
+                for upd in msg.get("updates", []) or []:
+                    sp = an = None
+                    for pv in upd.get("values", []) or []:
+                        p, val = pv.get("path"), pv.get("value")
+                        if val is None:
+                            continue
+                        if p == "environment.wind.speedApparent":
+                            sp = float(val)
+                        elif p == "environment.wind.angleApparent":
+                            an = float(val)
+                        elif p == "navigation.position" and isinstance(val, dict):
+                            if val.get("latitude") is not None:
+                                wind.on_pos(float(val["latitude"]), float(val["longitude"]))
+                        elif p == "navigation.speedOverGround":
+                            wind.on_sog(float(val))
+                    if sp is not None or an is not None:
+                        if too_old(upd.get("timestamp")):
+                            continue  # valor em cache, nao e vento de agora
+                        # usa o relogio local: o timestamp do NASA nao tem hora propria
+                        wind.on_wind(time.time(), sp, an)
+        except Exception as e:
+            log.warning("SignalK: %s (tentando de novo em %ss)", e, delay)
+        finally:
+            ws.close()
+        stop.wait(delay)
+        delay = min(delay * 2, 30)
+
+
+# --------------------------------------------------------------------------------------
+# Kiosk: abre/fecha o Chromium e controla o flag do screen-idle
+# --------------------------------------------------------------------------------------
+class Kiosk:
+    def __init__(self, wind):
+        self.wind = wind
+        self.on = False
+        self.dismissed = False
+        self.proc = None
+        self.since_active = None
+        self.since_inactive = None
+        self.last_launch = 0
+        self.last_wake = 0
+        self.geo = None          # onde a janela foi aberta (x,y,w,h)
+        self.touch_sig = None    # layout em que o touch foi mapeado pela ultima vez
+        self.last_touch_check = 0
+        self.last_dpms = 0
+        self.last_geo_check = 0
+        self.lock = threading.Lock()
+        self._flag(False)
+
+    def _flag(self, on):
+        try:
+            if on:
+                with open(CFG["flag"], "w") as f:
+                    f.write(str(int(time.time())))
+            elif os.path.exists(CFG["flag"]):
+                os.remove(CFG["flag"])
+        except OSError as e:
+            log.warning("flag %s: %s", CFG["flag"], e)
+
+    def _wake_x(self):
+        """Acorda o X: zera o protetor de tela e liga o DPMS.
+        O backlight o screen-idle.sh segura; a imagem quem apaga e o proprio X."""
+        e = os.environ.copy()
+        e["DISPLAY"] = CFG["display"]
+        e["XAUTHORITY"] = CFG["xauthority"]
+        for args in (["xset", "s", "reset"], ["xset", "dpms", "force", "on"]):
+            try:
+                subprocess.run(args, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self.last_wake = time.time()
+
+    def _geometry(self, env_, strict=False):
+        """Posicao/tamanho da DSI: le do xrandr, porque o layout das telas pode mudar."""
+        if CFG["geometry"]:
+            return [s.strip() for s in CFG["geometry"].split(",")]
+        try:
+            out = subprocess.run(["xrandr", "--listmonitors"], env=env_, capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                if CFG["monitor"] in line:
+                    # ex: " 1: +DSI-1 800/212x480/127+1920+0  DSI-1"
+                    geo = line.split()[2]
+                    w = geo.split("/")[0]
+                    h = geo.split("x")[1].split("/")[0]
+                    x, y = geo.split("+")[1:3]
+                    return [x, y, w, h]
+        except (OSError, subprocess.SubprocessError, IndexError, ValueError) as ex:
+            log.warning("xrandr: %s", ex)
+        return None if strict else ["0", "0", "800", "480"]
+
+    def _xenv(self):
+        e = os.environ.copy()
+        e["DISPLAY"] = CFG["display"]
+        e["XAUTHORITY"] = CFG["xauthority"]
+        return e
+
+    def keep_x_settings(self, now):
+        if not CFG["no_dpms"] or now - self.last_dpms < 60:
+            return
+        self.last_dpms = now
+        try:
+            subprocess.run(["xset", "s", "off", "s", "noblank", "-dpms"], env=self._xenv(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def map_touch(self, now):
+        """Prende o touch da DSI na propria DSI. Reaplica sempre que o layout mudar (TV liga/desliga)."""
+        if not CFG["touch"] or now - self.last_touch_check < 5:
+            return
+        self.last_touch_check = now
+        e = self._xenv()
+        try:
+            mons = subprocess.run(["xrandr", "--listmonitors"], env=e, capture_output=True, text=True, timeout=5).stdout
+            out_name = None
+            for line in mons.splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 4 and CFG["monitor"] in parts[-1]:
+                    out_name = parts[-1]
+            if not out_name:
+                return
+            sig = mons.strip()
+            names = subprocess.run(["xinput", "list", "--name-only"], env=e, capture_output=True, text=True, timeout=5).stdout
+            devs = [n.strip() for n in names.splitlines() if CFG["touch"].lower() in n.lower()]
+            sig += "|" + ",".join(devs)
+            if not devs or sig == self.touch_sig:
+                return
+            for d in devs:
+                subprocess.run(["xinput", "map-to-output", d, out_name], env=e,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            self.touch_sig = sig
+            log.info("touch %s mapeado na %s", devs, out_name)
+        except (OSError, subprocess.SubprocessError) as ex:
+            log.warning("touch: %s", ex)
+
+    def _browser(self):
+        for name in ("chromium-browser", "chromium"):
+            p = shutil.which(name)
+            if p:
+                return p
+        return None
+
+    def _launch(self):
+        if not CFG["kiosk"]:
+            return
+        exe = self._browser()
+        if not exe:
+            log.warning("Chromium nao encontrado")
+            return
+        e = os.environ.copy()
+        e["DISPLAY"] = CFG["display"]
+        e["XAUTHORITY"] = CFG["xauthority"]
+        x, y, w, h = self._geometry(e)
+        self.geo = [x, y, w, h]
+        log.info("abrindo na tela %s em %s,%s (%sx%s)", CFG["monitor"], x, y, w, h)
+        args = [
+            exe,
+            "--kiosk",
+            "--app=http://localhost:{}/".format(CFG["http_port"]),
+            "--window-position={},{}".format(x, y),
+            "--window-size={},{}".format(w, h),
+            "--user-data-dir=" + CFG["browser_profile"],
+            "--noerrdialogs",
+            "--disable-infobars",
+            "--disable-session-crashed-bubble",
+            "--no-first-run",
+            "--disable-translate",
+            "--disable-features=Translate,TranslateUI",
+            "--check-for-update-interval=31536000",
+            "--password-store=basic",
+            "--overscroll-history-navigation=0",
+            "--disable-pinch",
+        ]
+        try:
+            self.proc = subprocess.Popen(
+                args, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+            self.last_launch = time.time()
+            log.info("tela de vento aberta (pid %s)", self.proc.pid)
+        except OSError as ex:
+            log.warning("falha abrindo o Chromium: %s", ex)
+
+    def _kill(self):
+        p, self.proc = self.proc, None
+        if not p or p.poll() is not None:
+            return
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        log.info("tela de vento fechada")
+
+    def dismiss(self):
+        with self.lock:
+            self.dismissed = True
+            self._kill()
+            self._flag(False)
+
+    def tick(self):
+        now = time.time()
+        with self.lock:
+            self.keep_x_settings(now)
+            self.map_touch(now)
+            act = self.wind.active(now)
+            if act:
+                self.since_inactive = None
+                self.since_active = self.since_active or now
+            else:
+                self.since_active = None
+                self.since_inactive = self.since_inactive or now
+            if not self.on and act and now - self.since_active >= CFG["on_after_s"] and self.wind.streaming(now):
+                self.on = True
+                self.dismissed = False
+                self._flag(True)
+                log.info("vento chegando: instrumentos ligados")
+                self._wake_x()
+                self._launch()
+            elif self.on and not act and now - self.since_inactive >= CFG["off_after_s"]:
+                self.on = False
+                self.dismissed = False
+                self._kill()
+                self._flag(False)
+                log.info("sem vento: instrumentos desligados")
+            elif self.on and not self.dismissed:
+                self._flag(True)  # renova (e recria se alguem apagou)
+                dead = self.proc is None or self.proc.poll() is not None
+                if now - self.last_wake >= 10:
+                    self._wake_x()  # impede o X de apagar a imagem (protetor de tela / DPMS)
+                # TV ligada/desligada muda o layout das telas (hotplug HDMI): a DSI troca de
+                # posicao e a janela, que ficou na posicao antiga, cai na TV. Reabre no lugar certo.
+                if not dead and self.geo and now - self.last_geo_check >= 3:
+                    self.last_geo_check = now
+                    e = os.environ.copy()
+                    e["DISPLAY"] = CFG["display"]
+                    e["XAUTHORITY"] = CFG["xauthority"]
+                    g = self._geometry(e, strict=True)
+                    if g and g != self.geo:  # None = DSI sumiu por um instante no hotplug: espera
+                        log.info("layout das telas mudou (%s -> %s): reabrindo na %s", self.geo, g, CFG["monitor"])
+                        self._kill()
+                        self._wake_x()
+                        self._launch()
+                dead = self.proc is None or self.proc.poll() is not None
+                if dead and CFG["kiosk"] and now - self.last_launch > 15:
+                    self._launch()  # caiu ou X ainda nao estava pronto: tenta de novo
+
+    def shutdown(self):
+        with self.lock:
+            self._kill()
+            self._flag(False)
+
+
+# --------------------------------------------------------------------------------------
+# HTTP + SSE
+# --------------------------------------------------------------------------------------
+RANGES = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
+
+
+def make_handler(wind, store, kiosk):
+    def full_state():
+        st = wind.state({"kiosk": kiosk.on, "dismissed": kiosk.dismissed})
+        return st
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, separators=(",", ":")).encode()
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            q = parse_qs(u.query)
+            if u.path in ("/", "/index.html"):
+                try:
+                    with open(os.path.join(CFG["static"], "index.html"), "rb") as f:
+                        return self._send(200, f.read(), "text/html; charset=utf-8")
+                except OSError:
+                    return self._send(500, "index.html nao encontrado", "text/plain")
+            if u.path == "/api/state":
+                return self._send(200, full_state())
+            if u.path == "/api/history":
+                r = q.get("range", ["1h"])[0]
+                secs = RANGES.get(r, 3600)
+                return self._send(200, store.history(secs))
+            if u.path == "/api/top":
+                return self._send(200, {"record": full_state()["record"], "days": store.top_days(30)})
+            if u.path == "/api/stream":
+                return self._stream()
+            return self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            if u.path == "/api/dismiss":
+                kiosk.dismiss()
+                return self._send(200, {"ok": True})
+            return self._send(404, {"error": "not found"})
+
+        def _event(self, name, data):
+            payload = "event: {}\ndata: {}\n\n".format(name, json.dumps(data, separators=(",", ":")))
+            self.wfile.write(payload.encode())
+            self.wfile.flush()
+
+        def _stream(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            last_seq, last_live, last_state = -1, 0.0, 0.0
+            try:
+                self.wfile.write(b"retry: 2000\n\n")
+                self._event("state", full_state())
+                last_state = time.time()
+                while True:
+                    with wind.cond:
+                        wind.cond.wait(timeout=1.0)
+                    now = time.time()
+                    lv = wind.live()
+                    if lv["seq"] != last_seq and now - last_live >= 0.2:
+                        self._event("live", lv)
+                        last_seq, last_live = lv["seq"], now
+                    if now - last_state >= 1.0:
+                        self._event("state", full_state())
+                        last_state = now
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
+
+    return H
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+# --------------------------------------------------------------------------------------
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    store = Store(CFG["db"])
+    wind = Wind(store)
+    kiosk = Kiosk(wind)
+    stop = threading.Event()
+
+    def bye(*_):
+        stop.set()
+
+    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGINT, bye)
+
+    threading.Thread(target=signalk_reader, args=(wind, stop), daemon=True).start()
+    httpd = Server(("0.0.0.0", CFG["http_port"]), make_handler(wind, store, kiosk))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    log.info("tela de vento em http://0.0.0.0:%s/", CFG["http_port"])
+
+    last_prune = 0
+    while not stop.is_set():
+        wind.tick()
+        kiosk.tick()
+        if time.time() - last_prune > 86400:
+            try:
+                store.prune(CFG["retention_days"])
+            except Exception as e:
+                log.warning("prune: %s", e)
+            last_prune = time.time()
+        stop.wait(1.0)
+
+    kiosk.shutdown()
+    with wind.lock:
+        wind._flush_bucket()
+    wind.tick()
+    httpd.shutdown()
+    log.info("encerrado")
+
+
+if __name__ == "__main__":
+    main()

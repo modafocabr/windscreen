@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Vento · Sailing Utopia</title>
+<style>
+  :root {
+    --bg: #070b10;
+    --panel: #0f151d;
+    --panel-2: #141c26;
+    --line: #1f2a36;
+    --grid: #1a232d;
+    --text: #eef2f6;
+    --text-2: #93a1b2;
+    --text-3: #5d6b7b;
+    --accent: #338ced;      /* media (serie 1) */
+    --gust: #e76624;        /* rajada (serie 2) */
+    --port: #e5484d;        /* bombordo */
+    --stbd: #2fb350;        /* boreste */
+    --swing: rgba(51,140,237,.20);
+    --gold: #f2b544;
+    --shadow: 0 0 0 1px var(--line) inset;
+    /* unidade de desenho: 1u = 1 px na DSI 800x480; cresce/encolhe com a tela */
+    --u: min(calc(100vw / 800), calc(100vh / 480));
+  }
+  @media (orientation: portrait) {
+    :root { --u: min(calc(100vw / 430), calc(100vh / 960)); }
+  }
+  [data-theme="night"] {
+    --bg: #000000;
+    --panel: #0a0101;
+    --panel-2: #100202;
+    --line: #2a0805;
+    --grid: #1c0503;
+    --text: #ff4a36;
+    --text-2: #a8261a;
+    --text-3: #6a160e;
+    --accent: #ff4a36;
+    --gust: #8f1d12;
+    --port: #ff4a36;
+    --stbd: #c22a1c;
+    --swing: rgba(255,74,54,.14);
+    --gold: #ff4a36;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Inter", "DejaVu Sans", "Liberation Sans", system-ui, sans-serif;
+    overflow: hidden; user-select: none;
+  }
+  body.nocursor, body.nocursor * { cursor: none !important; }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+  #stage { position: fixed; inset: 0; }
+  #app {
+    position: relative; width: 100%; height: 100%; background: var(--bg); overflow: hidden;
+    display: grid; grid-template-columns: minmax(0, 300fr) minmax(0, 476fr);
+    grid-template-rows: calc(36 * var(--u)) minmax(0, 1fr);
+    column-gap: calc(8 * var(--u)); row-gap: calc(6 * var(--u));
+    padding: 0 calc(8 * var(--u)) calc(6 * var(--u));
+  }
+
+  /* ---------- barra superior ---------- */
+  #top {
+    grid-column: 1 / -1; margin: 0 calc(-8 * var(--u)); min-width: 0;
+    display: flex; align-items: center; padding: 0 calc(10 * var(--u)) 0 calc(14 * var(--u)); gap: calc(10 * var(--u));
+    border-bottom: 1px solid var(--line);
+  }
+  .dot { width: calc(9 * var(--u)); height: calc(9 * var(--u)); border-radius: 50%; background: var(--text-3); flex: none; }
+  .dot.on { background: var(--stbd); box-shadow: 0 0 0 0 rgba(47,179,80,.6); animation: pulse 1.6s infinite; }
+  [data-theme="night"] .dot.on { box-shadow: none; animation: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(47,179,80,.55);} 70% { box-shadow: 0 0 0 calc(7 * var(--u)) rgba(47,179,80,0);} 100% { box-shadow: 0 0 0 0 rgba(47,179,80,0);} }
+  .brand { font-size: calc(13 * var(--u)); letter-spacing: .14em; font-weight: 700; color: var(--text); }
+  .badge {
+    font-size: calc(10.5 * var(--u)); letter-spacing: .08em; font-weight: 700; color: var(--text-2);
+    border: 1px solid var(--line); border-radius: calc(4 * var(--u)); padding: calc(2 * var(--u)) calc(6 * var(--u)); text-transform: uppercase;
+  }
+  #sess { flex: 1; text-align: center; font-size: calc(12.5 * var(--u)); color: var(--text-2); letter-spacing: .02em; }
+  #sess b { color: var(--text); font-weight: 600; }
+  #clock { font-size: calc(15 * var(--u)); font-weight: 600; color: var(--text); min-width: calc(48 * var(--u)); text-align: right; }
+  .btn {
+    width: calc(30 * var(--u)); height: calc(26 * var(--u)); border-radius: calc(6 * var(--u)); border: 1px solid var(--line); background: var(--panel);
+    color: var(--text-2); display: flex; align-items: center; justify-content: center; font-size: calc(12 * var(--u));
+    font-weight: 700; flex: none;
+  }
+  .btn:active { background: var(--panel-2); }
+
+  /* ---------- coluna esquerda ---------- */
+  #left { display: flex; flex-direction: column; gap: calc(8 * var(--u)); min-height: 0; min-width: 0; }
+  #dial { flex: 1 1 0; width: 100%; height: auto; min-height: 0; display: block; }
+  #leftTiles { flex: 0 0 calc(124 * var(--u)); display: grid; grid-template-columns: 1fr 1fr; gap: calc(6 * var(--u)); }
+
+  /* ---------- coluna direita ---------- */
+  #right { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  #hero { position: relative; flex: 0 0 calc(134 * var(--u)); }
+  #speed {
+    position: absolute; left: calc(2 * var(--u)); top: -14px; font-size: calc(118 * var(--u)); font-weight: 700; line-height: 1;
+    letter-spacing: -.03em; color: var(--text);
+  }
+  #speed .dec { font-size: calc(62 * var(--u)); letter-spacing: -.02em; }
+  #unit { position: absolute; left: calc(6 * var(--u)); top: calc(104 * var(--u)); font-size: calc(13 * var(--u)); letter-spacing: .14em; color: var(--text-2); font-weight: 700; }
+  #trend { position: absolute; top: calc(102 * var(--u)); font-size: calc(13 * var(--u)); color: var(--text-2); font-weight: 600; }
+  #bft { position: absolute; right: calc(2 * var(--u)); top: calc(4 * var(--u)); text-align: right; }
+  #bftN { font-size: calc(40 * var(--u)); font-weight: 800; line-height: 1; letter-spacing: -.02em; }
+  #bftN small { font-size: calc(18 * var(--u)); font-weight: 700; color: var(--text-2); margin-right: calc(2 * var(--u)); letter-spacing: 0; }
+  #bftName { font-size: calc(14 * var(--u)); color: var(--text-2); margin-top: calc(4 * var(--u)); font-weight: 600; }
+  #bftBar { position: absolute; right: calc(2 * var(--u)); top: calc(76 * var(--u)); display: flex; gap: calc(3 * var(--u)); }
+  #bftBar i { display: block; width: calc(11 * var(--u)); height: calc(14 * var(--u)); border-radius: calc(2 * var(--u)); background: var(--grid); }
+  #bftBar i.f { background: var(--accent); opacity: .55; }
+  #bftBar i.c { background: var(--accent); opacity: 1; }
+  #bftBar i.g { box-shadow: 0 0 0 1.5px var(--gust) inset; }
+  #bftScale { position: absolute; right: calc(2 * var(--u)); top: calc(94 * var(--u)); font-size: calc(9.5 * var(--u)); color: var(--text-3); letter-spacing: .06em; }
+
+  #tiles { flex: 0 0 calc(80 * var(--u)); display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(6 * var(--u)); }
+  .tile {
+    background: var(--panel); border-radius: calc(8 * var(--u)); box-shadow: var(--shadow); padding: calc(8 * var(--u)) calc(10 * var(--u)) calc(7 * var(--u));
+    position: relative; overflow: hidden;
+  }
+  .tile .k { font-size: calc(10 * var(--u)); letter-spacing: .12em; color: var(--text-2); font-weight: 700; text-transform: uppercase; white-space: nowrap; }
+  .tile .v { font-size: calc(30 * var(--u)); font-weight: 700; line-height: 1.05; margin-top: calc(4 * var(--u)); letter-spacing: -.02em; }
+  .tile .v small { font-size: calc(12 * var(--u)); color: var(--text-2); font-weight: 600; letter-spacing: 0; margin-left: calc(2 * var(--u)); }
+  .tile .s { font-size: calc(10.5 * var(--u)); color: var(--text-3); margin-top: calc(2 * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile .mark { position: absolute; left: 0; top: 0; bottom: 0; width: calc(3 * var(--u)); }
+  #tRec { cursor: pointer; }
+  #tRec .k::after { content: "  ›"; color: var(--text-3); }
+  .tile.flash { animation: flash 1.2s ease-out 3; }
+  @keyframes flash { 0% { box-shadow: 0 0 0 calc(2 * var(--u)) var(--gold) inset; } 100% { box-shadow: var(--shadow); } }
+
+  #leftTiles .tile .v { font-size: calc(26 * var(--u)); }
+  .spark { position: absolute; left: calc(10 * var(--u)); right: calc(10 * var(--u)); bottom: calc(8 * var(--u)); height: calc(40 * var(--u)); width: calc(100% - calc(20 * var(--u))); display: block; }
+  .spark-l { position: absolute; right: calc(10 * var(--u)); top: calc(9 * var(--u)); font-size: calc(9.5 * var(--u)); color: var(--text-3); letter-spacing: .06em; font-weight: 700; }
+
+  #chartBox { position: relative; flex: 1 1 auto; min-height: calc(120 * var(--u)); margin-top: calc(6 * var(--u)); background: var(--panel); border-radius: calc(8 * var(--u)); box-shadow: var(--shadow); }
+  #chartHead { position: absolute; left: calc(10 * var(--u)); right: calc(6 * var(--u)); top: calc(6 * var(--u)); height: calc(22 * var(--u)); display: flex; align-items: center; gap: calc(12 * var(--u)); }
+  .leg { font-size: calc(11 * var(--u)); color: var(--text-2); display: flex; align-items: center; gap: calc(5 * var(--u)); font-weight: 600; }
+  .leg .sw-line { width: calc(16 * var(--u)); height: calc(2 * var(--u)); background: var(--accent); border-radius: 1px; }
+  .leg .sw-area { width: calc(12 * var(--u)); height: calc(10 * var(--u)); background: var(--gust); opacity: .55; border-radius: calc(2 * var(--u)); }
+  .leg .sw-ref { width: calc(16 * var(--u)); height: 0; border-top: 1.5px dashed var(--text-2); }
+  #ranges { margin-left: auto; display: flex; gap: calc(2 * var(--u)); background: var(--bg); border-radius: calc(6 * var(--u)); padding: calc(2 * var(--u)); }
+  #ranges button { white-space: nowrap;
+    border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: calc(11 * var(--u)); font-weight: 700;
+    padding: calc(3 * var(--u)) calc(8 * var(--u)); border-radius: calc(4 * var(--u));
+  }
+  #ranges button.on { background: var(--panel-2); color: var(--text); box-shadow: 0 0 0 1px var(--line) inset; }
+  #chart { position: absolute; left: 0; right: 0; top: calc(30 * var(--u)); bottom: 0; width: 100%; height: calc(100% - calc(30 * var(--u))); display: block; touch-action: none; }
+  #tip {
+    position: absolute; pointer-events: none; display: none; background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: calc(6 * var(--u)); padding: calc(5 * var(--u)) calc(8 * var(--u)); font-size: calc(11 * var(--u)); color: var(--text); white-space: nowrap; z-index: 5;
+  }
+  #tip .r { display: flex; align-items: center; gap: calc(6 * var(--u)); margin-top: calc(2 * var(--u)); color: var(--text-2); }
+  #tip .r b { color: var(--text); margin-left: auto; padding-left: calc(10 * var(--u)); }
+
+  /* ---------- overlays ---------- */
+  #nosig {
+    position: absolute; inset: calc(36 * var(--u)) 0 0 0; display: none; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--bg) 72%, transparent); z-index: 20; flex-direction: column; gap: calc(6 * var(--u));
+  }
+  #nosig.show { display: flex; }
+  #nosig .t1 { font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: .1em; }
+  #nosig .t2 { font-size: calc(13 * var(--u)); color: var(--text-2); }
+
+  #banner {
+    position: absolute; left: 50%; top: calc(46 * var(--u)); transform: translateX(-50%) translateY(-160px);
+    background: linear-gradient(90deg, #4a3100, #8a5b00 50%, #4a3100); color: #ffe6a6; border: 1px solid #c58b1d;
+    border-radius: calc(10 * var(--u)); padding: calc(10 * var(--u)) calc(22 * var(--u)); font-size: calc(22 * var(--u)); font-weight: 800; letter-spacing: .06em; z-index: 30;
+    transition: transform .5s cubic-bezier(.2,1.4,.4,1); white-space: nowrap; box-shadow: 0 calc(10 * var(--u)) calc(30 * var(--u)) rgba(0,0,0,.6);
+  }
+  #banner.show { transform: translateX(-50%) translateY(0); }
+  [data-theme="night"] #banner { background: #1a0302; color: #ff4a36; border-color: #6a160e; }
+
+  #hall {
+    position: absolute; inset: 0; background: var(--bg); z-index: 40; display: none; padding: calc(18 * var(--u)) calc(22 * var(--u));
+    flex-direction: column;
+  }
+  #hall.show { display: flex; }
+  #hall h2 { margin: 0; font-size: calc(13 * var(--u)); letter-spacing: .16em; color: var(--text-2); }
+  #hallClose { position: absolute; right: calc(14 * var(--u)); top: calc(12 * var(--u)); }
+  #hRec { display: flex; align-items: flex-end; gap: calc(18 * var(--u)); margin-top: calc(10 * var(--u)); }
+  #hRecV { font-size: calc(96 * var(--u)); font-weight: 800; line-height: .9; letter-spacing: -.03em; color: var(--gold); }
+  #hRecV small { font-size: calc(22 * var(--u)); color: var(--text-2); font-weight: 700; margin-left: calc(4 * var(--u)); letter-spacing: 0; }
+  #hRecInfo { font-size: calc(14 * var(--u)); color: var(--text-2); line-height: 1.5; padding-bottom: calc(6 * var(--u)); }
+  #hRecInfo b { color: var(--text); }
+  #hDays { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+  #hDays::-webkit-scrollbar { display: none; }
+  #hDaysT { margin: calc(14 * var(--u)) 0 calc(6 * var(--u)); font-size: calc(10.5 * var(--u)); letter-spacing: .14em; color: var(--text-2); font-weight: 700; }
+  .hd { display: grid; grid-template-columns: calc(30 * var(--u)) calc(250 * var(--u)) 1fr calc(80 * var(--u)); align-items: center; gap: calc(10 * var(--u)); height: calc(38 * var(--u)); border-top: 1px solid var(--line); }
+  .hd .i { font-size: calc(14 * var(--u)); color: var(--text-3); font-weight: 800; }
+  .hd .d { font-size: calc(14 * var(--u)); font-weight: 600; }
+  .hd .d small { display: block; font-size: calc(10.5 * var(--u)); color: var(--text-3); font-weight: 500; }
+  .hd .b { height: calc(12 * var(--u)); border-radius: 0 calc(4 * var(--u)) calc(4 * var(--u)) 0; background: var(--gust); opacity: .85; min-width: calc(4 * var(--u)); }
+  .hd .g { font-size: calc(18 * var(--u)); font-weight: 700; text-align: right; }
+  .hd .g small { font-size: calc(11 * var(--u)); color: var(--text-2); font-weight: 600; }
+  #hNote { margin-top: calc(8 * var(--u)); font-size: calc(11 * var(--u)); color: var(--text-3); }
+
+
+  /* ---------- retrato (celular em pe, tablet em pe): blocos empilhados na largura toda ---------- */
+  @media (orientation: portrait) {
+    #app {
+      display: flex; flex-direction: column; gap: calc(8 * var(--u));
+      padding: 0 calc(8 * var(--u)) calc(8 * var(--u)); overflow-y: auto; overflow-x: hidden;
+    }
+    #top { flex: 0 0 calc(36 * var(--u)); gap: calc(8 * var(--u)); }
+    #left, #right { display: contents; }
+    #hero     { order: 1; flex: 0 0 calc(134 * var(--u)); }
+    #tiles    { order: 2; flex: none; grid-template-columns: 1fr 1fr; grid-auto-rows: calc(74 * var(--u)); }
+    #dial     { order: 3; flex: 1 1 calc(260 * var(--u)); min-height: calc(220 * var(--u)); max-height: calc(100vw - 16 * var(--u)); }
+    #leftTiles { order: 4; flex: 0 0 calc(112 * var(--u)); }
+    #chartBox { order: 5; flex: 1 1 calc(200 * var(--u)); min-height: calc(170 * var(--u)); margin-top: 0; }
+    #sess { display: none; }
+    .badge { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #chartHead { gap: calc(9 * var(--u)); }
+    .leg { gap: calc(4 * var(--u)); white-space: nowrap; }
+    #ranges button { padding: calc(3 * var(--u)) calc(6 * var(--u)); }
+    #hall { padding: calc(18 * var(--u)) calc(16 * var(--u)); }
+    #hall h2 { padding-right: calc(40 * var(--u)); }
+    #hRec { flex-direction: column; align-items: flex-start; gap: calc(6 * var(--u)); }
+    .hd { grid-template-columns: calc(24 * var(--u)) minmax(0, 1fr) calc(70 * var(--u)) calc(70 * var(--u)); height: calc(44 * var(--u)); }
+    .hd .d small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+<div id="app">
+
+  <div id="top">
+    <span class="dot" id="dot"></span>
+    <span class="brand">VENTO</span>
+    <span class="badge" id="mode">aparente</span>
+    <div id="sess">aguardando vento…</div>
+    <span class="num" id="clock">--:--</span>
+    <div class="btn" id="themeBtn" title="Tema">A</div>
+    <div class="btn" id="closeBtn" title="Fechar">✕</div>
+  </div>
+
+  <div id="left">
+    <svg id="dial" viewBox="0 0 300 300" aria-label="Ângulo do vento aparente"></svg>
+    <div id="leftTiles">
+      <div class="tile"><div class="k">Giro 10 min</div><div class="v num" id="vSwing">--<small>°</small></div><div class="s" id="sSwing">variação de direção</div><canvas class="spark" id="spA"></canvas></div>
+      <div class="tile"><div class="k">Média 2 min</div><div class="v num" id="vM2">--<small>nós</small></div><div class="s" id="sM2">vento sustentado</div><canvas class="spark" id="spM"></canvas></div>
+    </div>
+  </div>
+
+  <div id="right">
+    <div id="hero">
+      <div id="speed" class="num">--</div>
+      <div id="unit">NÓS</div>
+      <div id="trend"></div>
+      <div id="bft"><div id="bftN" class="num"><small>F</small>-</div><div id="bftName">—</div></div>
+      <div id="bftBar"></div>
+      <div id="bftScale">ESCALA BEAUFORT 0–12</div>
+    </div>
+
+    <div id="tiles">
+      <div class="tile"><span class="mark" style="background:var(--gust)"></span><div class="k">Rajada 10 min</div><div class="v num" id="vG10">--</div><div class="s" id="sG10">média de 3 s</div></div>
+      <div class="tile"><span class="mark" style="background:var(--accent)"></span><div class="k">Média 10 min</div><div class="v num" id="vM10">--</div><div class="s" id="sM10">vento médio</div></div>
+      <div class="tile" id="tSess"><div class="k">Máx sessão</div><div class="v num" id="vSess">--</div><div class="s" id="sSess">—</div></div>
+      <div class="tile" id="tRec"><div class="k">Recorde</div><div class="v num" id="vRec">--</div><div class="s" id="sRec">—</div></div>
+    </div>
+
+    <div id="chartBox">
+      <div id="chartHead">
+        <span class="leg"><span class="sw-area"></span>Rajada</span>
+        <span class="leg"><span class="sw-line"></span>Média</span>
+        <span class="leg"><span class="sw-ref"></span>Máx sessão</span>
+        <div id="ranges">
+          <button data-r="15m">15 min</button><button data-r="1h" class="on">1 h</button><button data-r="6h">6 h</button><button data-r="24h">24 h</button>
+        </div>
+      </div>
+      <canvas id="chart"></canvas>
+      <div id="tip"></div>
+    </div>
+  </div>
+
+  <div id="nosig"><div class="t1">SEM SINAL DO ANEMÔMETRO</div><div class="t2" id="nosigT">verifique se os instrumentos estão ligados</div></div>
+  <div id="banner"></div>
+
+  <div id="hall">
+    <h2>HALL DA FAMA · MAIOR RAJADA JÁ REGISTRADA</h2>
+    <div class="btn" id="hallClose">✕</div>
+    <div id="hRec">
+      <div id="hRecV" class="num">--<small>nós</small></div>
+      <div id="hRecInfo"></div>
+    </div>
+    <div id="hDaysT">30 DIAS MAIS VENTOSOS · role pra ver mais</div>
+    <div id="hDays"></div>
+    <div id="hNote">Rajada = maior média de 3 segundos (critério OMM). Vento aparente, medido no topo do mastro.</div>
+  </div>
+
+</div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const NS = "http://www.w3.org/2000/svg";
+  const BFT_UP = [1, 3.5, 6.5, 10.5, 16.5, 21.5, 27.5, 33.5, 40.5, 47.5, 55.5, 63.5];
+  const BFT_NAME = ["Calmaria", "Bafagem", "Aragem", "Fraco", "Moderado", "Fresco", "Muito fresco",
+                    "Forte", "Muito forte", "Duro", "Muito duro", "Tempestuoso", "Furacão"];
+  const bft = (v) => { let i = 0; while (i < BFT_UP.length && v >= BFT_UP[i]) i++; return i; };
+  const fmt1 = (v) => (v == null || isNaN(v)) ? "--" : v.toFixed(1);
+  const pad = (n) => String(n).padStart(2, "0");
+  const hhmm = (t) => { const d = new Date(t * 1000); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+  const dmy = (t) => { const d = new Date(t * 1000); return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear(); };
+  const dur = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + "h" + pad(m) : m + " min"; };
+  const kn = (v) => fmt1(v) + "<small>nós</small>";
+  const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } },
+                  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+
+  /* ---------------- cursor: some sozinho depois de 4 s parado, volta ao mexer o mouse ---------------- */
+  let curTimer = null;
+  addEventListener("mousemove", () => {
+    document.body.classList.remove("nocursor");
+    clearTimeout(curTimer);
+    curTimer = setTimeout(() => document.body.classList.add("nocursor"), 4000);
+  }, { passive: true });
+
+  /* ---------------- layout responsivo ----------------
+     O CSS faz tudo (grid em paisagem, coluna unica em retrato). Aqui so calculamos a mesma
+     unidade "u" do CSS pra desenhar os canvas na escala certa e redesenhamos ao girar/redimensionar. */
+  const U = () => {
+    const W = innerWidth, H = innerHeight;
+    return H > W ? Math.min(W / 430, H / 960) : Math.min(W / 800, H / 480);
+  };
+  function fit() {
+    requestAnimationFrame(() => { try { drawChart(); drawSparks(); } catch (e) {} });
+  }
+  addEventListener("resize", fit); fit();
+
+  /* ---------------- tema (auto pelo sol / dia / noite) ---------------- */
+  let themeMode = store.get("ws-theme", "auto"); // auto | day | night
+  let lastPos = null;
+  function sunElev(lat, lon, date) {
+    const r = Math.PI / 180, d = date || new Date();
+    const start = Date.UTC(d.getUTCFullYear(), 0, 1);
+    const N = Math.floor((d - start) / 864e5) + 1;
+    const hr = d.getUTCHours() + d.getUTCMinutes() / 60 + d.getUTCSeconds() / 3600;
+    const g = 2 * Math.PI / 365 * (N - 1 + (hr - 12) / 24);
+    const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+    const de = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+    const ha = ((hr * 60 + eq + 4 * lon) / 4 - 180) * r;
+    const c = Math.sin(lat * r) * Math.sin(de) + Math.cos(lat * r) * Math.cos(de) * Math.cos(ha);
+    return Math.asin(Math.max(-1, Math.min(1, c))) / r;
+  }
+  function applyTheme() {
+    const q = new URLSearchParams(location.search).get("theme");
+    let night;
+    if (q) night = q === "night";
+    else if (themeMode === "day") night = false;
+    else if (themeMode === "night") night = true;
+    else { const p = lastPos || [40.7, 8.5]; night = sunElev(p[0], p[1]) < -4; }
+    const want = night ? "night" : "day";
+    if (document.documentElement.dataset.theme !== want) {
+      document.documentElement.dataset.theme = want;
+      buildDial(); drawChart(); drawSparks();
+    }
+    $("themeBtn").innerHTML = themeMode === "auto" ? "A" : themeMode === "day" ? SUN : MOON;
+  }
+  $("themeBtn").onclick = () => {
+    themeMode = themeMode === "auto" ? "day" : themeMode === "day" ? "night" : "auto";
+    store.set("ws-theme", themeMode); applyTheme();
+  };
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  /* ---------------- dial ---------------- */
+  const dial = $("dial");
+  const C = 150, R = 132;
+  let needle, needleHead, swingPath, angTxt, sideTxt, ghost;
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); (parent || dial).appendChild(e); return e; };
+  const pt = (deg, r) => { const a = (deg - 90) * Math.PI / 180; return [C + r * Math.cos(a), C + r * Math.sin(a)]; };
+  function arc(a0, a1, r) {
+    const [x0, y0] = pt(a0, r), [x1, y1] = pt(a1, r);
+    const large = Math.abs(a1 - a0) > 180 ? 1 : 0, sweep = a1 > a0 ? 1 : 0;
+    return `M${x0.toFixed(2)},${y0.toFixed(2)} A${r},${r} 0 ${large} ${sweep} ${x1.toFixed(2)},${y1.toFixed(2)}`;
+  }
+  function buildDial() {
+    dial.innerHTML = "";
+    el("circle", { cx: C, cy: C, r: R + 12, fill: css("--panel"), stroke: css("--line"), "stroke-width": 1 });
+    // setores de bolina
+    el("path", { d: arc(-60, -20, R - 4), stroke: css("--port"), "stroke-width": 7, fill: "none", opacity: .85 });
+    el("path", { d: arc(20, 60, R - 4), stroke: css("--stbd"), "stroke-width": 7, fill: "none", opacity: .85 });
+    // marcas
+    for (let d = 0; d < 360; d += 5) {
+      const major = d % 30 === 0, mid = d % 10 === 0;
+      const [x0, y0] = pt(d, R + 8), [x1, y1] = pt(d, R + 8 - (major ? 13 : mid ? 8 : 4));
+      el("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: major ? css("--text-2") : css("--text-3"), "stroke-width": major ? 2 : 1, "stroke-linecap": "round" });
+    }
+    for (let d = 0; d < 360; d += 30) {
+      const lab = d <= 180 ? d : 360 - d;
+      const [x, y] = pt(d, R - 22);
+      const t = el("text", { x, y: y + 4.5, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: css("--text-2") });
+      t.textContent = lab;
+    }
+    // giro (faixa de variacao 10 min)
+    swingPath = el("path", { d: "", stroke: css("--swing"), "stroke-width": 22, fill: "none", "stroke-linecap": "round" });
+    // barco
+    const g = el("g", { opacity: 0.9 });
+    el("path", {
+      d: "M150,82 C168,104 172,138 170,176 C169,196 164,212 158,220 L142,220 C136,212 131,196 130,176 C128,138 132,104 150,82 Z",
+      fill: css("--panel-2"), stroke: css("--text-3"), "stroke-width": 1.5
+    }, g);
+    el("line", { x1: 150, y1: 96, x2: 150, y2: 210, stroke: css("--line"), "stroke-width": 1 }, g);
+    // agulha (vento vindo de)
+    needle = el("g", {});
+    ghost = el("line", { x1: C, y1: C - R + 4, x2: C, y2: C - 58, stroke: css("--text-3"), "stroke-width": 2, "stroke-dasharray": "3 4", opacity: 0 }, needle);
+    el("line", { x1: C, y1: C - R + 2, x2: C, y2: C - 60, stroke: css("--text"), "stroke-width": 5, "stroke-linecap": "round" }, needle);
+    needleHead = el("path", { d: `M${C},${C - 52} l-11,-20 l22,0 Z`, fill: css("--text") }, needle);
+    el("circle", { cx: C, cy: C - R + 2, r: 6, fill: css("--text") }, needle);
+    // leitura central
+    el("circle", { cx: C, cy: C + 12, r: 38, fill: css("--bg"), stroke: css("--line"), "stroke-width": 1 });
+    angTxt = el("text", { x: C, y: C + 20, "text-anchor": "middle", "font-size": 30, "font-weight": 800, fill: css("--text"), class: "num" });
+    sideTxt = el("text", { x: C, y: C + 38, "text-anchor": "middle", "font-size": 11, "font-weight": 800, "letter-spacing": "1.5", fill: css("--text-2") });
+    angTxt.textContent = "--°"; sideTxt.textContent = "";
+    needle.setAttribute("transform", "rotate(" + needleRot.toFixed(1) + " " + C + " " + C + ")");
+    renderAngle(true);
+    renderSwing();
+  }
+
+  /* ---------------- estado ---------------- */
+  let st = null;           // ultimo /state
+  let live = { s: null, a: null, t: 0 };
+  let dispSpeed = null, needleRot = 0, needleTarget = 0, lastFrame = performance.now();
+  let lastEventTs = Number(store.get("ws-last-event", "0"));
+
+  function renderAngle(force) {
+    if (!needle) return;
+    const a = live.a;
+    if (a == null) { angTxt.textContent = "--°"; sideTxt.textContent = ""; return; }
+    // alvo continuo (sem dar a volta por 360 quando passa de 180 pra -180)
+    let d = a - needleTarget;
+    d = ((d % 360) + 540) % 360 - 180;
+    needleTarget += d;
+    if (force) { needleRot = needleTarget; needle.setAttribute("transform", "rotate(" + needleRot.toFixed(1) + " " + C + " " + C + ")"); }
+    const port = a < -0.5, stbd = a > 0.5;
+    const col = port ? css("--port") : stbd ? css("--stbd") : css("--text");
+    needleHead.setAttribute("fill", col);
+    angTxt.textContent = Math.round(Math.abs(a)) + "°";
+    sideTxt.textContent = port ? "BOMBORDO" : stbd ? "BORESTE" : "PROA";
+    sideTxt.setAttribute("fill", port || stbd ? col : css("--text-2"));
+  }
+  function renderSwing() {
+    if (!swingPath) return;
+    const s = st && st.swing;
+    if (!s) { swingPath.setAttribute("d", ""); return; }
+    let a0 = s.min, a1 = s.max;
+    if (a1 < a0) a1 += 360;
+    if (a1 - a0 < 2) { a0 -= 1; a1 += 1; }
+    swingPath.setAttribute("d", arc(a0, a1, R - 22 - 26));
+  }
+
+  /* ---------------- bft ---------------- */
+  const bar = $("bftBar");
+  for (let i = 1; i <= 12; i++) bar.appendChild(document.createElement("i"));
+  function renderBft(v, g) {
+    const b = v == null ? -1 : bft(v), bg = g == null ? -1 : bft(g);
+    $("bftN").innerHTML = "<small>F</small>" + (b < 0 ? "-" : b);
+    $("bftName").textContent = b < 0 ? "—" : BFT_NAME[b];
+    [...bar.children].forEach((e, i) => {
+      const f = i + 1;
+      e.className = f < b ? "f" : f === b ? "c" : "";
+      if (f === bg && bg > b) e.classList.add("g");
+    });
+  }
+
+  /* ---------------- loop de animacao do numero ---------------- */
+  let lastTextUpdate = 0;
+  function frame(now) {
+    const dt = Math.min(1, (now - lastFrame) / 1000); lastFrame = now;
+    if (live.s != null) {
+      dispSpeed = dispSpeed == null ? live.s : dispSpeed + (live.s - dispSpeed) * (1 - Math.exp(-dt / 0.45));
+    }
+    if (needle && Math.abs(needleTarget - needleRot) > 0.05) {
+      needleRot += (needleTarget - needleRot) * (1 - Math.exp(-dt / 0.18));
+      needle.setAttribute("transform", "rotate(" + needleRot.toFixed(2) + " " + C + " " + C + ")");
+    }
+    if (now - lastTextUpdate > 220) {
+      lastTextUpdate = now;
+      const v = dispSpeed;
+      if (v == null) $("speed").innerHTML = "--";
+      else { const [i, d] = v.toFixed(1).split("."); $("speed").innerHTML = i + '<span class="dec">.' + d + "</span>"; }
+      $("trend").style.left = ($("speed").offsetWidth + 10 * U()) + "px";
+      renderBft(v, st && st.gust10);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  /* ---------------- relogio / sessao ---------------- */
+  function tickClock() {
+    const d = new Date();
+    $("clock").textContent = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    applyTheme();
+  }
+  setInterval(tickClock, 5000);
+
+  /* ---------------- render do estado ---------------- */
+  function renderState() {
+    if (!st) return;
+    const s = st.session, r = st.record || {};
+    $("dot").classList.toggle("on", !!st.active);
+    if (st.pos) lastPos = st.pos;
+    // fundeado? (SOG do GPS)
+    const anchored = st.sog != null && st.sog < 0.6;
+    $("mode").textContent = anchored ? "fundeado · aparente ≈ real" : "aparente";
+    // sessao
+    $("sess").innerHTML = s ? "Sessão <b>" + dur(st.now - s.start) + "</b> · desde " + hhmm(s.start) : "aguardando vento…";
+    // tiles
+    $("vG10").innerHTML = st.gust10 == null ? "--" : kn(st.gust10);
+    $("vM10").innerHTML = st.mean10 == null ? "--" : kn(st.mean10);
+    $("vM2").innerHTML = st.mean2 == null ? "--<small>nós</small>" : kn(st.mean2);
+    const trend = (st.mean2 != null && st.mean10 != null) ? st.mean2 - st.mean10 : null;
+    $("trend").textContent = trend == null ? "" : Math.abs(trend) < 0.8 ? "→ estável" : trend > 0 ? "↗ aumentando" : "↘ diminuindo";
+    $("sM2").textContent = trend == null ? "vento sustentado" : (trend >= 0 ? "+" : "") + trend.toFixed(1) + " vs média 10 min";
+    if (s && s.max > 0) {
+      $("vSess").innerHTML = kn(s.max);
+      $("sSess").textContent = hhmm(s.max_ts) + " · pico " + fmt1(s.peak);
+    } else { $("vSess").innerHTML = "--"; $("sSess").textContent = "—"; }
+    if (r.v > 0) {
+      $("vRec").innerHTML = kn(r.v);
+      $("sRec").textContent = dmy(r.ts);
+    } else { $("vRec").innerHTML = "--"; $("sRec").textContent = "ainda sem registro"; }
+    if (st.swing) {
+      let w = st.swing.max - st.swing.min; if (w < 0) w += 360;
+      $("vSwing").innerHTML = Math.round(w) + "<small>°</small>";
+      $("sSwing").textContent = "de " + Math.round(Math.abs(st.swing.min)) + (st.swing.min < 0 ? "° BB" : "° BE") + " a " + Math.round(Math.abs(st.swing.max)) + (st.swing.max < 0 ? "° BB" : "° BE");
+    } else { $("vSwing").innerHTML = "--<small>°</small>"; $("sSwing").textContent = "variação de direção"; }
+    renderSwing();
+    // sem sinal
+    const stale = !st.active;
+    $("nosig").classList.toggle("show", stale);
+    $("nosigT").textContent = st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados";
+    // eventos (novo recorde)
+    for (const e of st.events || []) {
+      if (e.ts > lastEventTs) {
+        lastEventTs = e.ts; store.set("ws-last-event", String(e.ts));
+        if (e.type === "record" && st.now - e.ts < 60) celebrate(e.v);
+      }
+    }
+    sessMax = s ? s.max : null;
+    // enquanto o banner esta na tela, acompanha o recorde subindo
+    if (bannerShowing && r.v > 0 && $("bannerV")) $("bannerV").textContent = r.v.toFixed(1);
+  }
+
+  let bannerTimer = null, bannerShowing = false;
+  const TROPHY = '<svg width="1.18em" height="1.09em" viewBox="0 0 26 24" style="vertical-align:-.18em;margin-right:.45em" fill="currentColor"><path d="M7 1h12v2h4v3c0 3.2-2.3 5.6-5.3 6A6 6 0 0 1 14 15.7V19h4v3H8v-3h4v-3.3A6 6 0 0 1 8.3 12C5.3 11.6 3 9.2 3 6V3h4V1zm0 4H5v1c0 1.9 1.2 3.4 2.9 3.9A6 6 0 0 1 7 7V5zm12 0v2c0 1-.3 2-.9 2.9C19.8 9.4 21 7.9 21 6V5h-2z"/></svg>';
+  const SUN = '<svg width="1.15em" height="1.15em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>', MOON = '<svg width="1.15em" height="1.15em" viewBox="0 0 24 24" fill="currentColor"><path d="M20 15.3A8.5 8.5 0 0 1 8.7 4 8.5 8.5 0 1 0 20 15.3z"/></svg>';
+  function celebrate(v) {
+    bannerShowing = true;
+    $("banner").innerHTML = TROPHY + 'NOVO RECORDE · <span id="bannerV">' + v.toFixed(1) + "</span> NÓS";
+    $("banner").classList.add("show");
+    $("tRec").classList.remove("flash"); void $("tRec").offsetWidth; $("tRec").classList.add("flash");
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => { $("banner").classList.remove("show"); bannerShowing = false; }, 12000);
+  }
+
+  /* ---------------- grafico ---------------- */
+  const cv = $("chart"), ctx = cv.getContext("2d");
+  let hist = null, range = store.get("ws-range", "1h"), sessMax = null, hover = null;
+  document.querySelectorAll("#ranges button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.r === range);
+    b.onclick = () => {
+      range = b.dataset.r; store.set("ws-range", range);
+      document.querySelectorAll("#ranges button").forEach((x) => x.classList.toggle("on", x === b));
+      loadHist();
+    };
+  });
+  const SPAN = { "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 };
+  const TICK = { "15m": 300, "1h": 900, "6h": 3600, "24h": 14400 };
+
+  async function loadHist() {
+    try {
+      const r = await fetch("/api/history?range=" + range, { cache: "no-store" });
+      hist = await r.json(); hist.range = range; drawChart();
+    } catch (e) {}
+  }
+  setInterval(() => loadHist(), 10000);
+  setInterval(() => { if (range === "15m") loadHist(); }, 5000);
+
+  function niceMax(v) {
+    const steps = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 100];
+    for (const s of steps) if (v <= s) return s;
+    return Math.ceil(v / 20) * 20;
+  }
+
+  let geo = null;
+  function drawChart() {
+    const dpr = window.devicePixelRatio || 1;
+    const W = cv.clientWidth, H = cv.clientHeight;
+    if (!W || !H) return;
+    const px = dpr, u = U(), F = (w) => w + " " + (10 * u).toFixed(1) + "px 'DejaVu Sans', sans-serif";
+    if (cv.width !== Math.round(W * px) || cv.height !== Math.round(H * px)) { cv.width = Math.round(W * px); cv.height = Math.round(H * px); }
+    ctx.setTransform(px, 0, 0, px, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const L = 34 * u, Rr = 10 * u, T = 8 * u, B = 20 * u;
+    const pw = W - L - Rr, ph = H - T - B;
+    const cText2 = css("--text-2"), cText3 = css("--text-3"), cGrid = css("--grid"), cAcc = css("--accent"), cGust = css("--gust"), cText = css("--text");
+    ctx.font = F(600);
+    if (!hist || !hist.mean) {
+      ctx.fillStyle = cText3; ctx.textAlign = "center"; ctx.fillText("carregando histórico…", W / 2, H / 2); return;
+    }
+    const n = hist.mean.length, step = hist.step, t0 = hist.t0, t1 = t0 + n * step;
+    let vmax = 0;
+    for (let i = 0; i < n; i++) { if (hist.gust[i] != null) vmax = Math.max(vmax, hist.gust[i]); }
+    if (sessMax) vmax = Math.max(vmax, sessMax);
+    const ymax = niceMax(vmax * 1.1 + 0.01);
+    const x = (t) => L + (t - t0) / (t1 - t0) * pw;
+    const y = (v) => T + ph - v / ymax * ph;
+    geo = { L, pw, T, ph, t0, t1, step, n, x, y, ymax };
+    // grade
+    const gstep = ymax <= 20 ? 5 : ymax <= 50 ? 10 : 20;
+    ctx.lineWidth = 1; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (let v = 0; v <= ymax; v += gstep) {
+      const yy = Math.round(y(v)) + .5;
+      ctx.strokeStyle = cGrid; ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(L + pw, yy); ctx.stroke();
+      ctx.fillStyle = cText3; ctx.fillText(v, L - 6 * u, yy);
+    }
+    // eixo x
+    const tk = TICK[hist.range] || 900;
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (let t = Math.ceil(t0 / tk) * tk; t <= t1; t += tk) {
+      const xx = Math.round(x(t)) + .5;
+      ctx.strokeStyle = cGrid; ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke();
+      ctx.fillStyle = cText3; ctx.fillText(hhmm(t), xx, T + ph + 5 * u);
+    }
+    // segmentos continuos
+    const segs = []; let cur = null;
+    for (let i = 0; i < n; i++) {
+      if (hist.mean[i] == null) { cur = null; continue; }
+      if (!cur) { cur = []; segs.push(cur); }
+      cur.push(i);
+    }
+    const tc = (i) => t0 + (i + .5) * step;
+    // area de rajada (do topo da media ate a rajada)
+    ctx.fillStyle = cGust; ctx.globalAlpha = .38;
+    for (const sg of segs) {
+      ctx.beginPath();
+      sg.forEach((i, k) => { const xx = x(tc(i)), yy = y(hist.gust[i]); k ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); });
+      for (let k = sg.length - 1; k >= 0; k--) ctx.lineTo(x(tc(sg[k])), y(hist.mean[sg[k]]));
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = cGust; ctx.lineWidth = 1.25 * u; ctx.lineJoin = "round";
+    for (const sg of segs) { ctx.beginPath(); sg.forEach((i, k) => { const xx = x(tc(i)), yy = y(hist.gust[i]); k ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }); ctx.stroke(); }
+    // media
+    ctx.strokeStyle = cAcc; ctx.lineWidth = 2 * u;
+    for (const sg of segs) { ctx.beginPath(); sg.forEach((i, k) => { const xx = x(tc(i)), yy = y(hist.mean[i]); k ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }); ctx.stroke(); }
+    // maximo da sessao
+    if (sessMax) {
+      const yy = Math.round(y(sessMax)) + .5;
+      ctx.setLineDash([4 * u, 4 * u]); ctx.strokeStyle = cText2; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(L, yy); ctx.lineTo(L + pw, yy); ctx.stroke(); ctx.setLineDash([]);
+      const lab = "máx " + sessMax.toFixed(1);
+      ctx.font = F(700); ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+      const lw = ctx.measureText(lab).width;
+      ctx.fillStyle = css("--panel"); ctx.fillRect(L + 4 * u, yy - 13 * u, lw + 6 * u, 12 * u);
+      ctx.fillStyle = cText2; ctx.fillText(lab, L + 7 * u, yy - 1.5 * u);
+    }
+    // ponto "agora"
+    if (live.s != null && st && st.active) {
+      const xx = Math.min(L + pw, x(Date.now() / 1000)), yy = y(Math.min(live.s, ymax));
+      ctx.fillStyle = css("--panel"); ctx.beginPath(); ctx.arc(xx, yy, 5.5 * u, 0, 7); ctx.fill();
+      ctx.fillStyle = cAcc; ctx.beginPath(); ctx.arc(xx, yy, 3.5 * u, 0, 7); ctx.fill();
+    }
+    // crosshair
+    const tip = $("tip");
+    if (hover != null && hist.mean[hover] != null) {
+      const xx = Math.round(x(tc(hover))) + .5;
+      ctx.strokeStyle = cText2; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xx, T); ctx.lineTo(xx, T + ph); ctx.stroke();
+      for (const [v, c] of [[hist.gust[hover], cGust], [hist.mean[hover], cAcc]]) {
+        ctx.fillStyle = css("--panel"); ctx.beginPath(); ctx.arc(xx, y(v), 5 * u, 0, 7); ctx.fill();
+        ctx.fillStyle = c; ctx.beginPath(); ctx.arc(xx, y(v), 3.5 * u, 0, 7); ctx.fill();
+      }
+      const a = hist.angle[hover];
+      tip.innerHTML = "<b>" + hhmm(tc(hover)) + "</b>" +
+        '<div class="r"><span class="sw-area" style="width:1em;height:.8em;background:' + cGust + ';opacity:.6;border-radius:2px"></span>Rajada<b>' + fmt1(hist.gust[hover]) + " nós</b></div>" +
+        '<div class="r"><span style="width:1.1em;height:.18em;background:' + cAcc + '"></span>Média<b>' + fmt1(hist.mean[hover]) + " nós</b></div>" +
+        (a == null ? "" : '<div class="r">Ângulo<b>' + Math.round(Math.abs(a)) + "° " + (a < 0 ? "BB" : "BE") + "</b></div>");
+      tip.style.display = "block";
+      const tw = tip.offsetWidth;
+      const o = 12 * u;
+      tip.style.left = (xx + o + tw > W ? xx - tw - o : xx + o) + "px";
+      tip.style.top = (36 * u) + "px";
+    } else tip.style.display = "none";
+  }
+  function hoverAt(ev) {
+    if (!geo) return;
+    const rect = cv.getBoundingClientRect();
+    const xs = (ev.clientX - rect.left) / rect.width * cv.clientWidth;
+    const t = geo.t0 + (xs - geo.L) / geo.pw * (geo.t1 - geo.t0);
+    let i = Math.floor((t - geo.t0) / geo.step);
+    hover = (i >= 0 && i < geo.n) ? i : null;
+    drawChart();
+  }
+  let hoverTimer = null;
+  cv.addEventListener("pointerdown", (e) => { hoverAt(e); clearTimeout(hoverTimer); });
+  cv.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse" || e.buttons) hoverAt(e); });
+  const endHover = () => { clearTimeout(hoverTimer); hoverTimer = setTimeout(() => { hover = null; drawChart(); }, 2500); };
+  cv.addEventListener("pointerup", endHover);
+  cv.addEventListener("pointerleave", endHover);
+  setInterval(drawChart, 1000);
+  addEventListener("resize", drawChart);
+
+  /* ---------------- mini graficos (15 min) ---------------- */
+  let h15 = null;
+  async function loadH15() {
+    try { h15 = await (await fetch("/api/history?range=15m", { cache: "no-store" })).json(); drawSparks(); } catch (e) {}
+  }
+  setInterval(loadH15, 10000);
+  function spark(id, vals, opts) {
+    const c = $(id), W = c.clientWidth, H = c.clientHeight; if (!W) return;
+    const px = window.devicePixelRatio || 1, u = U();
+    c.width = Math.round(W * px); c.height = Math.round(H * px);
+    const g = c.getContext("2d"); g.setTransform(px, 0, 0, px, 0, 0); g.clearRect(0, 0, W, H);
+    const pts = vals.map((v, i) => [i, v]).filter((p) => p[1] != null);
+    if (pts.length < 2) return;
+    let lo = opts.lo != null ? opts.lo : Math.min(...pts.map((p) => p[1]));
+    let hi = opts.hi != null ? opts.hi : Math.max(...pts.map((p) => p[1]));
+    if (hi - lo < opts.minSpan) { const m = (hi + lo) / 2; lo = m - opts.minSpan / 2; hi = m + opts.minSpan / 2; }
+    const X = (i) => 2 * u + i / (vals.length - 1) * (W - 6 * u), Y = (v) => 3 * u + (1 - (v - lo) / (hi - lo)) * (H - 6 * u);
+    if (opts.zero != null && opts.zero > lo && opts.zero < hi) {
+      g.strokeStyle = css("--grid"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, Math.round(Y(opts.zero)) + .5); g.lineTo(W, Math.round(Y(opts.zero)) + .5); g.stroke();
+    }
+    g.strokeStyle = opts.color; g.lineWidth = 1.5 * u; g.lineJoin = "round"; g.beginPath();
+    let prev = -2;
+    for (const [i, v] of pts) { (i === prev + 1) ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); prev = i; }
+    g.stroke();
+    const [li, lv] = pts[pts.length - 1];
+    g.fillStyle = opts.color; g.beginPath(); g.arc(X(li), Y(lv), 2.5 * u, 0, 7); g.fill();
+  }
+  function drawSparks() {
+    if (!h15) return;
+    spark("spA", h15.angle, { minSpan: 20, zero: 0, color: css("--text-2") });
+    spark("spM", h15.mean, { minSpan: 4, color: css("--accent") });
+  }
+
+  /* ---------------- hall da fama ---------------- */
+  async function openHall() {
+    $("hall").classList.add("show");
+    try {
+      const d = await (await fetch("/api/top", { cache: "no-store" })).json();
+      const r = d.record || {};
+      $("hRecV").innerHTML = (r.v > 0 ? r.v.toFixed(1) : "--") + "<small>nós</small>";
+      let info = "";
+      if (r.v > 0) {
+        const b = bft(r.v);
+        info += "<b>Força " + b + " · " + BFT_NAME[b] + "</b><br>";
+        info += dmy(r.ts) + " às " + hhmm(r.ts) + "<br>";
+        if (r.lat != null) info += fmtPos(r.lat, r.lon) + "<br>";
+        if (r.peak) info += "Pico instantâneo: <b>" + r.peak.toFixed(1) + " nós</b>";
+      } else info = "Nenhuma rajada registrada ainda.";
+      $("hRecInfo").innerHTML = info;
+      const days = d.days || [], top = days.length ? days[0].gust : 1;
+      $("hDays").innerHTML = days.map((x, i) => {
+        const [yy, mm, dd] = x.day.split("-");
+        return '<div class="hd"><span class="i">' + (i + 1) + '</span><span class="d">' + dd + "/" + mm + "/" + yy + (x.ts ? " · " + hhmm(x.ts) : "") +
+          "<small>" + (x.lat != null ? fmtPos(x.lat, x.lon) + " · " : "") + (x.mean != null ? "média " + x.mean.toFixed(1) + " nós · " : "") + x.hours + " h</small></span>" +
+          '<span><span class="b" style="display:block;width:' + Math.max(2, x.gust / top * 100) + '%"></span></span>' +
+          '<span class="g num">' + x.gust.toFixed(1) + "<small> nós</small></span></div>";
+      }).join("") || '<div class="hd"><span></span><span class="d" style="color:var(--text-3)">sem histórico ainda</span></div>';
+    } catch (e) {}
+  }
+  function fmtPos(lat, lon) {
+    const f = (v, p, n) => { const a = Math.abs(v), d = Math.floor(a), m = (a - d) * 60; return d + "°" + m.toFixed(2).padStart(5, "0") + "′" + (v >= 0 ? p : n); };
+    return f(lat, "N", "S") + "  " + f(lon, "E", "W");
+  }
+  $("tRec").onclick = openHall;
+  $("hallClose").onclick = () => $("hall").classList.remove("show");
+  $("hRec").onclick = () => $("hall").classList.remove("show");
+
+  /* ---------------- fechar ---------------- */
+  $("closeBtn").onclick = async () => {
+    try { await fetch("/api/dismiss", { method: "POST" }); } catch (e) {}
+    try { window.close(); } catch (e) {}
+  };
+
+  /* ---------------- dados ao vivo (SSE) ---------------- */
+  function connect() {
+    const es = new EventSource("/api/stream");
+    es.addEventListener("live", (e) => {
+      const d = JSON.parse(e.data);
+      live = d; renderAngle();
+    });
+    es.addEventListener("state", (e) => {
+      st = JSON.parse(e.data);
+      if (st.speed != null && live.s == null) live = { s: st.speed, a: st.angle, t: st.last_t };
+      renderState();
+    });
+    es.onerror = () => { $("dot").classList.remove("on"); };
+  }
+
+  if (new URLSearchParams(location.search).has("testebanner")) setTimeout(() => celebrate(14.1), 800);
+  buildDial();
+  tickClock();
+  connect();
+  loadHist();
+  loadH15();
+})();
+</script>
+</body>
+</html>
