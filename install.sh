@@ -3,12 +3,21 @@
 # Usage / Uso:  bash install.sh      (as the desktop user, e.g. pi; it calls sudo when needed)
 set -e
 
-RUN_USER="${SUDO_USER:-$USER}"
+RUN_USER="${SUDO_USER:-${USER:-$(id -un)}}"
+if [ "$RUN_USER" = root ]; then
+  echo "Run it as the desktop user (e.g. pi), not as root: the service and Chromium must run as that user."
+  exit 1
+fi
 HOME_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 DEST="${WS_DEST:-$HOME_DIR/windscreen}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 IDLE="${WS_IDLE_SCRIPT:-$HOME_DIR/screen-idle.sh}"
 MARK="# windscreen: tela de vento aberta, nao apaga"
+
+# roda como o usuario do desktop mesmo quando o script foi chamado com sudo
+as_user() {
+  if [ "$(id -u)" = 0 ] && [ "$RUN_USER" != root ]; then sudo -u "$RUN_USER" -H "$@"; else "$@"; fi
+}
 
 echo "== windscreen: installing for user '$RUN_USER' into $DEST =="
 
@@ -26,6 +35,11 @@ else
 fi
 command -v xset >/dev/null || echo "WARNING: xset not found (apt install x11-xserver-utils) - X may blank the screen"
 command -v xrandr >/dev/null || echo "WARNING: xrandr not found - set WS_GEOMETRY in windscreen.env"
+command -v xinput >/dev/null || echo "WARNING: xinput not found (apt install xinput) - touch won't be pinned to the wind screen"
+if pgrep -x labwc >/dev/null || pgrep -x wayfire >/dev/null; then
+  echo "WARNING: Wayland desktop detected. windscreen needs X11 (xrandr/xset/xinput):"
+  echo "         sudo raspi-config -> Advanced Options -> Wayland -> X11, then reboot"
+fi
 
 # files
 if [ "$SRC" != "$DEST" ]; then
@@ -70,8 +84,8 @@ if [ -f "$IDLE" ]; then
   if grep -q "windscreen" "$IDLE"; then
     echo "$IDLE already patched"
   else
-    cp "$IDLE" "$IDLE.bak-windscreen"
-    python3 - "$IDLE" "$MARK" <<'EOF'
+    as_user cp "$IDLE" "$IDLE.bak-windscreen"
+    as_user python3 - "$IDLE" "$MARK" <<'EOF'
 import sys
 path, mark = sys.argv[1], sys.argv[2]
 lines = open(path).read().split("\n")
@@ -90,7 +104,7 @@ EOF
     bash -n "$IDLE" && echo "syntax ok"
     pkill -f "$(basename "$IDLE")" || true
     sleep 1
-    setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
+    as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
     echo "$IDLE restarted"
   fi
 else
@@ -99,8 +113,9 @@ fi
 
 sleep 2
 IP=$(hostname -I | awk '{print $1}')
+PORT=$(sed -n 's/^WS_HTTP_PORT=//p' "$DEST/windscreen.env" | tail -1)
 echo
 echo "== Done =="
 echo "Local screen: opens by itself when wind data starts arriving."
-echo "Network:      http://$IP:8099/"
+echo "Network:      http://$IP:${PORT:-8099}/"
 echo "Logs:         journalctl -u windscreen -f"
