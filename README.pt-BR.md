@@ -27,14 +27,17 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39), com um NASA Clipper Tact
 - **Rajada (10 min)** pelo critério da OMM: a maior média de 3 segundos, não um pico isolado. Também **média 10 min**, **média 2 min**, **máximo da sessão** e **recorde histórico** (o máximo do dia está na API).
 - **Gráfico** de 15 min / 1 h / 6 h / 24 h: média em linha, rajada em faixa e linha de referência do máximo da sessão, com tooltip no toque.
 - **Mini-gráficos** de 15 min do ângulo e da média.
-- Selo **"fundeado · aparente ≈ real"** quando o SOG do GPS está perto de zero.
+- Selo **"fundeado · aparente ≈ real"** quando o SOG do GPS está perto de zero. Sem sensor de proa, esse é o rótulo honesto.
 - **Hall da fama**: o recorde histórico (data, hora, posição, Beaufort, pico instantâneo) e os **30 dias mais ventosos**.
 - Banner **"NOVO RECORDE"** (com troféu) quando a tempestade bate a marca ([print](docs/img/new-record.png)).
 - **Modo noite vermelho**, ligado sozinho pela **altura do sol** calculada com a posição do GPS (ou forçado em dia/noite). Sem GPS, usa uma posição fixa de reserva (40,7° N, 8,5° E, Sardenha), definida no `static/index.html`.
-- **Kiosk que acompanha o instrumento**: chegou dado → o Chromium abre em tela cheia no monitor certo (achado pelo `xrandr`) e o X fica acordado; parou por ~30 s → fecha e volta o apagar normal da tela.
+- **Kiosk que acompanha o instrumento**: chegou dado → o Chromium abre em tela cheia no monitor certo (achado pelo `xrandr`) e o X fica acordado; parou por ~30 s → fecha e volta o apagar normal da tela. O botão **×** (só no próprio kiosk) fecha a tela até os instrumentos serem desligados e ligados de novo.
+- **Avisos de "sem sinal" e "sem conexão"**: quando o instrumento para de mandar, ou a página perde o `windscreen.py`, a tela avisa em vez de congelar no último valor.
 - Também na rede: `http://<pi>:8099/` no celular ou tablet. **Layout responsivo único**: o mesmo código se ajusta a DSI, TV, tablet e celular, deitado ou em pé (em pé os blocos empilham na largura toda).
 - **Armazenamento**: blocos de 5 s em SQLite (1 ano por padrão) + **resumo diário permanente**, então os recordes nunca se perdem.
 - **Sem dependências**: só a biblioteca padrão do Python 3.7+ e um HTML único. Funciona offline no mar.
+
+Idioma da interface: **português (pt-BR)** por enquanto. PRs de i18n são bem-vindos.
 
 ## Hardware
 
@@ -87,6 +90,8 @@ O instalador:
 - cria o `~/windscreen/windscreen.env` a partir do exemplo,
 - se você usa o script opcional de backlight `~/screen-idle.sh` ([tools/screen-idle.sh](tools/screen-idle.sh)), ajusta ele pra nunca apagar a tela enquanto a tela de vento estiver aberta (com backup). O instalador não instala esse script: copie pra `~/screen-idle.sh` e siga as notas no começo dele (autostart, `xprintidle`, caminho do backlight).
 
+O instalador aceita duas variáveis opcionais: `WS_DEST` (pasta de instalação, padrão `~/windscreen`) e `WS_IDLE_SCRIPT` (script de backlight a ajustar, padrão `~/screen-idle.sh`). A cópia em `tools/` já vem com a linha do windscreen, então fica como está.
+
 Log: `journalctl -u windscreen -f` · Remover: `bash uninstall.sh` (mantém o histórico).
 
 ### Atualizar
@@ -117,7 +122,7 @@ Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windsc
 | `WS_HTTP_PORT` | `8099` | |
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
 | `WS_RETENTION_DAYS` | `365` | histórico detalhado; o resumo diário é eterno |
-| `WS_FLAG` | `/dev/shm/wind_active` | flag pros seus próprios scripts |
+| `WS_FLAG` | `/dev/shm/wind_active` | flag pros seus próprios scripts (a linha do `screen-idle.sh` espera o caminho padrão) |
 | `WS_DB` | `~/windscreen/wind.db` | banco SQLite |
 | `WS_DISPLAY` / `WS_XAUTHORITY` | `:0` / `~/.Xauthority` | display do X usado pelo kiosk e pelas ferramentas do X |
 | `WS_PROFILE` | `~/.windscreen-chromium` | perfil do Chromium do kiosk |
@@ -131,6 +136,7 @@ Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windsc
 | `GET /api/top` | recorde + 30 dias mais ventosos |
 | `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) e `state` (1 Hz) |
 | `POST /api/dismiss` | fecha o kiosk até o próximo ciclo do instrumento |
+| `POST /api/where` | usado pela página do kiosk (`?kiosk=1`) pra informar a posição da janela; só localhost |
 
 Use `?theme=day|night` pra forçar o tema e `?testebanner` pra ver o banner de recorde.
 

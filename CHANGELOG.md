@@ -7,6 +7,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+- Docs review (EN and PT kept in sync):
+  - READMEs: the kiosk's × button, the "no signal" / "no connection" overlays, `POST /api/where`,
+    the installer's `WS_DEST` / `WS_IDLE_SCRIPT` variables, and a note that the `screen-idle.sh`
+    line expects the default `WS_FLAG` path. The Portuguese README gained the UI-language note and
+    the "honest label" remark it was missing.
+  - NASA guide: the MiniPlex Out2 note now explains that B is also used by the VHF and why the NASA
+    0 V is on B rather than Com; the Waveshare termination note cites the wiki's own contradiction
+    and drops a jumper colour we hadn't verified; clearer wording on why a second HAT wasn't an option.
+
 ## [1.0.1] - 2026-12-05
 
 ### Fixed
