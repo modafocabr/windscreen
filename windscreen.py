@@ -81,6 +81,8 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
+__version__ = "1.0.1"
+
 log = logging.getLogger("windscreen")
 
 
@@ -1044,7 +1046,7 @@ def main():
     threading.Thread(target=signalk_reader, args=(wind, stop), daemon=True).start()
     httpd = Server(("0.0.0.0", CFG["http_port"]), make_handler(wind, store, kiosk))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    log.info("tela de vento em http://0.0.0.0:%s/", CFG["http_port"])
+    log.info("windscreen %s: tela de vento em http://0.0.0.0:%s/", __version__, CFG["http_port"])
 
     last_prune = 0
     while not stop.is_set():

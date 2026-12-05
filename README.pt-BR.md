@@ -74,10 +74,12 @@ Um valor velho que o Signal K reenvia ao reconectar **não** abre a tela. É pre
 No Pi, com o usuário do desktop (ex.: `pi`):
 
 ```bash
-git clone https://github.com/modafocabr/windscreen.git
-cd windscreen
+git clone https://github.com/modafocabr/windscreen.git ~/windscreen-src
+cd ~/windscreen-src
 bash install.sh
 ```
+
+Mantenha o clone separado do `~/windscreen`, que é onde o instalador coloca o app e os seus dados.
 
 O instalador:
 - copia o app pra `~/windscreen`,
@@ -86,6 +88,14 @@ O instalador:
 - se você usa o script opcional de backlight `~/screen-idle.sh` ([tools/screen-idle.sh](tools/screen-idle.sh)), ajusta ele pra nunca apagar a tela enquanto a tela de vento estiver aberta (com backup). O instalador não instala esse script: copie pra `~/screen-idle.sh` e siga as notas no começo dele (autostart, `xprintidle`, caminho do backlight).
 
 Log: `journalctl -u windscreen -f` · Remover: `bash uninstall.sh` (mantém o histórico).
+
+### Atualizar
+
+```bash
+cd ~/windscreen-src && git pull && bash install.sh
+```
+
+O histórico e o `windscreen.env` são mantidos. O que mudou em cada versão está no [CHANGELOG.md](CHANGELOG.md) (em inglês).
 
 ### Requisitos
 
