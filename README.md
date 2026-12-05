@@ -31,7 +31,8 @@ Built aboard S/V *Sailing Utopia* (Skysail 39) with a NASA Clipper Tactical Wind
 - **Hall of fame**: the all-time gust record (date, time, position, Beaufort, instantaneous peak) and the **30 windiest days**.
 - **"NEW RECORD" banner** (with a trophy) when a storm beats the record ([screenshot](docs/img/new-record.png)).
 - **Red night mode**, switched automatically by **sun elevation** computed from the boat's GPS position (or forced day/night). Without GPS it uses a fixed fallback position (40.7° N, 8.5° E, Sardinia), set in `static/index.html`.
-- **Instrument-aware kiosk**: data starts → Chromium opens full-screen on the chosen monitor (found via `xrandr`) and X is kept awake; data stops for ~30 s → browser closes and normal screen blanking resumes.
+- **Instrument-aware kiosk**: data starts → Chromium opens full-screen on the chosen monitor (found via `xrandr`) and X is kept awake; data stops for ~30 s → browser closes and normal screen blanking resumes. The **×** button (only on the kiosk itself) closes it until the instruments are switched off and on again.
+- **"No signal" and "no connection" overlays**: when the instrument stops sending, or when the page loses `windscreen.py`, the screen says so instead of freezing on the last value.
 - Also served on the LAN: open `http://<pi>:8099/` on a phone or tablet. **One responsive layout**: the same page adapts to the DSI, a TV, tablets and phones, landscape or portrait (portrait stacks the blocks full width).
 - **Storage**: 5-second buckets in SQLite (1 year by default) plus a **permanent per-day summary**, so the records are never lost.
 - **No dependencies**: Python 3.7+ standard library only, and a single self-contained HTML file. Works offline at sea.
@@ -89,6 +90,8 @@ The installer:
 - creates `~/windscreen/windscreen.env` from the example,
 - if you use the optional backlight script `~/screen-idle.sh` ([tools/screen-idle.sh](tools/screen-idle.sh)), patches it so the backlight never goes off while the wind screen is open (a backup is kept). The installer doesn't install that script for you: copy it to `~/screen-idle.sh` and follow the notes at its top (autostart, `xprintidle`, backlight path).
 
+The installer honours two optional variables: `WS_DEST` (install folder, default `~/windscreen`) and `WS_IDLE_SCRIPT` (backlight script to patch, default `~/screen-idle.sh`). The copy in `tools/` already has the windscreen line, so it is left as is.
+
 Logs: `journalctl -u windscreen -f` · Uninstall: `bash uninstall.sh` (keeps your history).
 
 ### Update
@@ -119,7 +122,7 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `WS_HTTP_PORT` | `8099` | |
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | Signal K server |
 | `WS_RETENTION_DAYS` | `365` | detailed history; the daily summary is kept forever |
-| `WS_FLAG` | `/dev/shm/wind_active` | flag file for your own scripts |
+| `WS_FLAG` | `/dev/shm/wind_active` | flag file for your own scripts (the `screen-idle.sh` line expects the default path) |
 | `WS_DB` | `~/windscreen/wind.db` | SQLite database |
 | `WS_DISPLAY` / `WS_XAUTHORITY` | `:0` / `~/.Xauthority` | X display used for the kiosk and the X tools |
 | `WS_PROFILE` | `~/.windscreen-chromium` | Chromium profile used by the kiosk |
@@ -133,6 +136,7 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `GET /api/top` | record + 30 windiest days |
 | `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) and `state` (1 Hz) |
 | `POST /api/dismiss` | close the kiosk until the next instrument cycle |
+| `POST /api/where` | used by the kiosk page (`?kiosk=1`) to report its window position; localhost only |
 
 Add `?theme=day|night` to force the theme and `?testebanner` to preview the record banner.
 

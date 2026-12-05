@@ -84,7 +84,7 @@ O sinal chegava na porta, sem dúvida. Não chegamos a fechar o mecanismo exato.
 
 ### 3.3 O que não se aplica
 
-- **PICAN-M ou outro HAT:** o Pi já tem a MCS, não dava pra empilhar um segundo HAT.
+- **PICAN-M ou outro HAT:** o conector GPIO do Pi já está ocupado pela MCS, então um segundo HAT não era opção pra gente.
 
 ## 4. O que funcionou: USB↔RS-422 isolado
 
@@ -104,7 +104,7 @@ O sinal chegava na porta, sem dúvida. Não chegamos a fechar o mecanismo exato.
 Observações:
 
 - **Com o RA solto não chegou nada** (LED RXD apagado). **Jumpeando o RA no PE o dado apareceu na hora.** Aterre o RA, não deixe solto.
-- A placa tem um **jumper de terminação de 120 Ω** dentro da caixa, e a própria wiki da Waveshare se contradiz sobre o padrão de fábrica. **Dá pra conferir sem abrir:** com o USB desligado, mede ohms entre **RA e RB**. **OL/aberto = terminação desligada (o que você quer)**; ~120 Ω = abra a caixa e passe o jumper amarelo pra NC. O nosso deu aberto.
+- A placa tem um **jumper de terminação de 120 Ω** dentro da caixa, e a própria wiki da Waveshare se contradiz sobre o padrão de fábrica. **Dá pra conferir sem abrir:** com o USB desligado, mede ohms entre **RA e RB**. **OL/aberto = terminação desligada (o que você quer)**; ~120 Ω = abra a caixa e passe o jumper de terminação pra NC (FAQ da Waveshare). O nosso deu aberto.
 - **Não existe jumper de modo 485/422.** O RS-422 é escolhido só por usar os bornes RA/RB.
 - O display do NASA continua funcionando em paralelo, no mesmo par azul/preto.
 - **A isolação faz diferença.** Ela mantém o 0 V do NASA separado do terra do Pi, que foi exatamente o que nos pegou na MCS.
@@ -170,7 +170,7 @@ O sistema de vento também usa GPS, que vem do transponder AIS **McMurdo Smartfi
 Observações:
 
 - O MiniPlex tem que estar em **modo Hub**: pelo manual, só no Hub a Out2 leva os dados das entradas In. A Out2 é fixa em 4800 baud, e o display do NASA aceitou nessa velocidade.
-- **A nossa ligação da Out2 é diferente do manual do MiniPlex.** Pra um receptor single-ended o manual manda: dado na **A** da Out2, **B desligada**, e o terminal **Com** do multiplexador no terra do instrumento. Aqui a B está no 0 V do NASA. Funciona, mas prende uma linha de saída acionada na referência do NASA, um dos suspeitos no teste da MCS (3.2). Se for copiar essa montagem, siga o manual: A na entrada do NASA, Com no 0 V do NASA, B livre.
+- **A nossa ligação da Out2 não é a do manual do MiniPlex pra receptor single-ended.** O manual manda: dado na **A**, **B** desligada, e o terminal **Com** do multiplexador no terra do instrumento. A nossa Out2 também alimenta o ICOM em diferencial (A e B), então a B já está em uso, e o 0 V do NASA vai na **B** em vez do Com. Funciona: o vento real aparece no display. Do jeito do manual, o 0 V do NASA ficaria ligado no Com do MiniPlex; o manual só descreve as *entradas* do MiniPlex como isoladas, então isso poderia juntar a alimentação isolada do NASA com o negativo do barco. Não testamos.
 - O manual do NASA só diz que o display mostra vento real "quando ligado a um log ou GPS"; não lista quais sentenças ele lê. Com GPS, a velocidade do barco é o SOG (sobre o fundo), então, com corrente, o vento real sai em relação ao fundo, não à água.
 - Uma saída talker do MiniPlex aciona até quatro instrumentos (manual). A nossa aciona a entrada do NASA e, em paralelo, a entrada de GPS do rádio VHF **ICOM IC-M423G**.
 - O MiniPlex **não** está ligado no Pi. O vento chega no Pi só pelo Waveshare (seção 4), e o GPS só pela MCS.
@@ -193,7 +193,7 @@ Observações:
 - ShipModul, *MiniPlex-41BT NMEA-0183 multiplexer Manual* (V2.0, firmware 2.8.1): entradas isoladas fixas em 4800 baud, ligação de talker single-ended, resistência de entrada >800 Ω; o que sai na Out2 no modo Hub; uma saída talker aciona até quatro instrumentos.
 - McMurdo, manual do *Smartfind M10*: cores do cabo e baud de fábrica das portas NMEA #1/#2 (§2.6), baud configurável (§2.7), sentenças suportadas (§5.4).
 - GeDaD, *MCS Marine Control Server* quick launch (UARTs SC16IS752). [ManualsLib](https://www.manualslib.com/manual/1836033/Gedad-Mcs.html)
-- Waveshare, wiki do *USB TO RS485/422*: nomes dos bornes (PE, TA, TB, RA, RB), jumper de 120 Ω, LEDs. [Wiki](https://waveshare.com/wiki/USB_TO_RS485/422) · [Página do produto, SKU 23949](https://www.waveshare.com/product/usb-to-rs485-422.htm)
+- Waveshare, wiki do *USB TO RS485/422*: nomes dos bornes (PE, TA, TB, RA, RB), jumper de 120 Ω (a página diz tanto "desligado por padrão" quanto "ligado por padrão"; o FAQ manda passar o jumper pra NC), LEDs. [Wiki](https://waveshare.com/wiki/USB_TO_RS485/422) · [Página do produto, SKU 23949](https://www.waveshare.com/product/usb-to-rs485-422.htm)
 
 **Relatos da comunidade**
 - Fórum OpenMarine, Tactical Wind num adaptador DTech USB RS422 (AZUL→RXD−): [tid=4527](https://forum.openmarine.net/showthread.php?tid=4527)
