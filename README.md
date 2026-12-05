@@ -67,7 +67,7 @@ NASA TWS-1 ──NMEA 0183──▶ Waveshare (isolated) ──USB──▶ Sign
 
 `windscreen.py` runs as a systemd service. It subscribes to Signal K over WebSocket, computes the statistics, stores history and serves the page. When wind data has been streaming for ~2 s, it creates `/dev/shm/wind_active`, wakes X (`xset s reset`, `xset dpms force on`, repeated every 10 s) and starts Chromium in kiosk mode on the configured monitor. About 30 s after the data stops, it closes the browser and removes the flag.
 
-With two screens, turning the HDMI TV on/off shifts the layout: windscreen notices it (every 3 s), reopens the kiosk on the right monitor and re-pins the touchscreen to it.
+With two screens, turning the HDMI TV on/off shifts the layout: windscreen notices it (every 3 s), reopens the kiosk on the right monitor and re-pins the touchscreen to it. A hotplug can also make Chromium move the window to the main screen without the DSI changing position, so the kiosk page reports where it really is every 2 s; if it's off the DSI for 3 s, windscreen reopens it there.
 
 A stale value re-sent by Signal K on reconnect will **not** open the screen. It needs a real stream (≥3 samples in 5 s, with fresh timestamps; works even with a 1 Hz instrument).
 

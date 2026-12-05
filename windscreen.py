@@ -655,6 +655,11 @@ class Kiosk:
         self.last_touch_check = 0
         self.last_dpms = 0
         self.last_geo_check = 0
+        self.where = None        # onde a pagina do kiosk diz que esta (POST /api/where)
+        self.where_t = 0
+        self.misplaced_since = None
+        self.last_where_check = 0
+        self.where_fixes = []    # reaberturas por janela fora do lugar (pra nao entrar em loop)
         self.lock = threading.Lock()
         self._flag(False)
 
@@ -767,7 +772,7 @@ class Kiosk:
         args = [
             exe,
             "--kiosk",
-            "--app=http://localhost:{}/".format(CFG["http_port"]),
+            "--app=http://localhost:{}/?kiosk=1".format(CFG["http_port"]),
             "--window-position={},{}".format(x, y),
             "--window-size={},{}".format(w, h),
             "--user-data-dir=" + CFG["browser_profile"],
@@ -804,6 +809,27 @@ class Kiosk:
         except (ProcessLookupError, PermissionError):
             pass
         log.info("tela de vento fechada")
+
+    def report_where(self, d):
+        """A pagina do kiosk informa onde a janela esta de verdade (posicao e tamanho da tela)."""
+        with self.lock:
+            self.where = d
+            self.where_t = time.time()
+
+    @staticmethod
+    def _placed_ok(w, g):
+        """A janela do kiosk esta na DSI? Centro da janela dentro da DSI e tela do tamanho da DSI."""
+        try:
+            x, y, wd, ht = (int(v) for v in g)
+            dpr = float(w.get("dpr") or 1) or 1
+            cx = (float(w["x"]) + float(w["ow"]) / 2) * dpr
+            cy = (float(w["y"]) + float(w["oh"]) / 2) * dpr
+            sw, sh = float(w["sw"]) * dpr, float(w["sh"]) * dpr
+        except (KeyError, TypeError, ValueError):
+            return True  # relatorio estranho: nao mexe
+        inside = x <= cx < x + wd and y <= cy < y + ht
+        same_size = abs(sw - wd) <= 2 and abs(sh - ht) <= 2
+        return inside and same_size
 
     def dismiss(self):
         with self.lock:
@@ -854,6 +880,32 @@ class Kiosk:
                         self._kill()
                         self._wake_x()
                         self._launch()
+                # Mesmo sem mudar a posicao da DSI, um hotplug (a DSI "pisca" quando a TV liga)
+                # faz o Chromium mudar a janela pra tela principal (a TV). Quem sabe onde a janela
+                # esta e a propria pagina: ela manda posicao e tamanho da tela a cada 2 s.
+                dead = self.proc is None or self.proc.poll() is not None
+                self.where_fixes = [t for t in self.where_fixes if now - t < 600]
+                if not dead and now - self.last_where_check >= 2 and len(self.where_fixes) < 3:
+                    self.last_where_check = now
+                    w = self.where
+                    if w and now - self.where_t < 6 and self.where_t > self.last_launch + 3:
+                        g = self._geometry(self._xenv(), strict=True)
+                        if g and not self._placed_ok(w, g):
+                            self.misplaced_since = self.misplaced_since or now
+                            if now - self.misplaced_since >= 3:
+                                log.info("janela fora da %s (pagina em %s,%s, tela %sx%s): reabrindo",
+                                         CFG["monitor"], w.get("x"), w.get("y"), w.get("sw"), w.get("sh"))
+                                self.misplaced_since = None
+                                self.where = None
+                                self.where_fixes.append(now)
+                                if len(self.where_fixes) >= 3:
+                                    log.warning("3 reaberturas em 10 min e a janela continua fora da %s: "
+                                                "pausando essa checagem por 10 min", CFG["monitor"])
+                                self._kill()
+                                self._wake_x()
+                                self._launch()
+                        else:
+                            self.misplaced_since = None
                 dead = self.proc is None or self.proc.poll() is not None
                 if dead and CFG["kiosk"] and now - self.last_launch > 15:
                     self._launch()  # caiu ou X ainda nao estava pronto: tenta de novo
@@ -919,6 +971,19 @@ def make_handler(wind, store, kiosk):
             u = urlparse(self.path)
             if u.path == "/api/dismiss":
                 kiosk.dismiss()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/where":
+                # so a janela do kiosk, aberta no proprio Pi, informa a posicao
+                if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                    return self._send(403, {"error": "local only"})
+                try:
+                    n = min(int(self.headers.get("Content-Length") or 0), 4096)
+                    d = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(d, dict):
+                        raise ValueError
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400, {"error": "bad json"})
+                kiosk.report_where(d)
                 return self._send(200, {"ok": True})
             return self._send(404, {"error": "not found"})
 

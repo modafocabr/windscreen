@@ -807,6 +807,22 @@
     es.onerror = () => { $("dot").classList.remove("on"); };
   }
 
+  /* A janela do kiosk (aberta pelo windscreen.py com ?kiosk=1) informa onde esta. Se um hotplug
+     da TV jogar a janela pra outra tela, o windscreen.py percebe e reabre na DSI. */
+  if (new URLSearchParams(location.search).has("kiosk")) {
+    const where = () => {
+      try {
+        fetch("/api/where", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            x: window.screenX, y: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
+            sw: screen.width, sh: screen.height, dpr: window.devicePixelRatio || 1,
+          }),
+        }).catch(() => {});
+      } catch (e) {}
+    };
+    setInterval(where, 2000); addEventListener("resize", where); where();
+  }
   if (new URLSearchParams(location.search).has("testebanner")) setTimeout(() => celebrate(14.1), 800);
   buildDial();
   tickClock();

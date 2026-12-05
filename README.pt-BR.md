@@ -65,7 +65,7 @@ NASA TWS-1 ──NMEA 0183──▶ Waveshare (isolado) ──USB──▶ Signa
 
 O `windscreen.py` roda como serviço systemd. Ele assina o Signal K por WebSocket, calcula as estatísticas, grava o histórico e serve a página. Quando o vento está chegando há ~2 s, ele cria `/dev/shm/wind_active`, acorda o X (`xset s reset`, `xset dpms force on`, repetidos a cada 10 s) e abre o Chromium em kiosk no monitor configurado. Uns 30 s depois que o dado para, ele fecha o navegador e remove o flag.
 
-Com duas telas, ligar/desligar a TV HDMI muda o layout: o windscreen percebe (a cada 3 s), reabre o kiosk no monitor certo e prende o touch nele de novo.
+Com duas telas, ligar/desligar a TV HDMI muda o layout: o windscreen percebe (a cada 3 s), reabre o kiosk no monitor certo e prende o touch nele de novo. O hotplug também pode fazer o Chromium jogar a janela pra tela principal sem a DSI mudar de posição, então a página do kiosk informa a cada 2 s onde está de verdade; se ficar 3 s fora da DSI, o windscreen reabre ela lá.
 
 Um valor velho que o Signal K reenvia ao reconectar **não** abre a tela. É preciso fluxo de verdade (≥3 amostras em 5 s, com timestamp recente; funciona até com instrumento de 1 Hz).
 
