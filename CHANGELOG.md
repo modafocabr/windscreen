@@ -1,0 +1,44 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.1] - 2026-12-05
+
+### Fixed
+- Kiosk window stuck on the TV after the TV is turned on. The HDMI hotplug makes the DSI blink and
+  Chromium moves the window to the main screen while the DSI keeps its position, so the xrandr
+  check never noticed. The kiosk page (`?kiosk=1`) now reports its real position and screen size to
+  `POST /api/where` every 2 s (localhost only); if the window stays off the DSI for 3 s, windscreen
+  reopens it there (at most 3 times in 10 min).
+
+### Added
+- Version number, logged at startup.
+- CHANGELOG, pull request template, and an "Update" section in the READMEs.
+
+### Changed
+- READMEs now clone into `~/windscreen-src`, separate from the installed app in `~/windscreen`.
+
+## [1.0.0] - 2026-12-01
+
+First public release.
+
+### Added
+- Live wind screen for Signal K: apparent wind dial, speed, Beaufort, WMO 3-second gusts, 10-min
+  and 2-min means, wind swing, history chart (15 min to 24 h), session max and all-time record.
+- Permanent daily maxima and a top-30 hall of fame, kept in SQLite.
+- Kiosk that opens on the 7" DSI when wind data starts, keeps the screen awake, and closes when the
+  instruments are switched off; reopens on the right monitor when the screen layout changes.
+- One responsive layout for the DSI, TVs, tablets and phones, landscape or portrait.
+- Automatic red night mode from sun elevation (GPS position, with a fixed fallback).
+- Installer and uninstaller, systemd service, env-file configuration.
+- Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
+  Portuguese, with wiring diagrams and references.
+
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/modafocabr/windscreen/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/modafocabr/windscreen/releases/tag/v1.0.0

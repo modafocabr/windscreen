@@ -76,10 +76,12 @@ A stale value re-sent by Signal K on reconnect will **not** open the screen. It 
 On the Pi, as the desktop user (e.g. `pi`):
 
 ```bash
-git clone https://github.com/modafocabr/windscreen.git
-cd windscreen
+git clone https://github.com/modafocabr/windscreen.git ~/windscreen-src
+cd ~/windscreen-src
 bash install.sh
 ```
+
+Keep the clone separate from `~/windscreen`, which is where the installer puts the app and your data.
 
 The installer:
 - copies the app to `~/windscreen`,
@@ -88,6 +90,14 @@ The installer:
 - if you use the optional backlight script `~/screen-idle.sh` ([tools/screen-idle.sh](tools/screen-idle.sh)), patches it so the backlight never goes off while the wind screen is open (a backup is kept). The installer doesn't install that script for you: copy it to `~/screen-idle.sh` and follow the notes at its top (autostart, `xprintidle`, backlight path).
 
 Logs: `journalctl -u windscreen -f` · Uninstall: `bash uninstall.sh` (keeps your history).
+
+### Update
+
+```bash
+cd ~/windscreen-src && git pull && bash install.sh
+```
+
+Your history and `windscreen.env` are kept. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ### Requirements
 
