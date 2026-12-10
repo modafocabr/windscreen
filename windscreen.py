@@ -81,7 +81,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 log = logging.getLogger("windscreen")
 

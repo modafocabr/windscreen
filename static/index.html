@@ -723,8 +723,12 @@
     let hi = opts.hi != null ? opts.hi : Math.max(...pts.map((p) => p[1]));
     if (hi - lo < opts.minSpan) { const m = (hi + lo) / 2; lo = m - opts.minSpan / 2; hi = m + opts.minSpan / 2; }
     const X = (i) => 2 * u + i / (vals.length - 1) * (W - 6 * u), Y = (v) => 3 * u + (1 - (v - lo) / (hi - lo)) * (H - 6 * u);
-    if (opts.zero != null && opts.zero > lo && opts.zero < hi) {
-      g.strokeStyle = css("--grid"); g.lineWidth = 1; g.beginPath(); g.moveTo(0, Math.round(Y(opts.zero)) + .5); g.lineTo(W, Math.round(Y(opts.zero)) + .5); g.stroke();
+    const zeros = opts.zero == null ? [] : opts.period
+      ? Array.from({ length: Math.floor(hi / opts.period) - Math.ceil(lo / opts.period) + 1 }, (_, k) => opts.zero + (Math.ceil(lo / opts.period) + k) * opts.period)
+      : [opts.zero];
+    g.strokeStyle = css("--grid"); g.lineWidth = 1;
+    for (const z of zeros) if (z > lo && z < hi) {
+      g.beginPath(); g.moveTo(0, Math.round(Y(z)) + .5); g.lineTo(W, Math.round(Y(z)) + .5); g.stroke();
     }
     g.strokeStyle = opts.color; g.lineWidth = 1.5 * u; g.lineJoin = "round"; g.beginPath();
     let prev = -2;
@@ -733,9 +737,25 @@
     const [li, lv] = pts[pts.length - 1];
     g.fillStyle = opts.color; g.beginPath(); g.arc(X(li), Y(lv), 2.5 * u, 0, 7); g.fill();
   }
+  /* Angulo do vento vem em -180..180. Quando o vento fica pela popa ele pula de +179 pra -179,
+     o que no grafico vira um serrote de ponta a ponta. Aqui a serie e "desenrolada": cada ponto
+     segue o anterior pelo caminho mais curto, e a serie toda e deslocada em multiplos de 360
+     pra ficar centrada em -180..180. A linha de referencia (proa, 0°) se repete a cada 360°. */
+  function unwrapAngles(vals) {
+    let prev = null;
+    const out = vals.map((v) => {
+      if (v == null) return null;
+      if (prev == null) return (prev = v);
+      return (prev = prev + ((((v - prev) % 360) + 540) % 360 - 180));
+    });
+    const ok = out.filter((v) => v != null);
+    if (!ok.length) return out;
+    const mid = (Math.min(...ok) + Math.max(...ok)) / 2, k = Math.round(mid / 360) * 360;
+    return out.map((v) => (v == null ? null : v - k));
+  }
   function drawSparks() {
     if (!h15) return;
-    spark("spA", h15.angle, { minSpan: 20, zero: 0, color: css("--text-2") });
+    spark("spA", unwrapAngles(h15.angle), { minSpan: 20, zero: 0, period: 360, color: css("--text-2") });
     spark("spM", h15.mean, { minSpan: 4, color: css("--accent") });
   }
 
