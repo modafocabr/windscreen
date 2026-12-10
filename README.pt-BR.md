@@ -148,6 +148,8 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 # abra http://localhost:8099/
 ```
 
+`SIM_ANGLE=180 python3 tools/sim_signalk.py 3000` centraliza o vento simulado pela popa (padrão 20°), bom pra testar a virada de ±180°.
+
 ## Observações
 
 - O vento é **aparente**. Sem sensor de proa (bússola), não dá pra ter a direção do vento real. Fundeado, aparente ≈ real.

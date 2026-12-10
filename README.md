@@ -148,6 +148,8 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 # open http://localhost:8099/
 ```
 
+`SIM_ANGLE=180 python3 tools/sim_signalk.py 3000` centres the simulated wind astern (default 20°), handy to test the ±180° wrap.
+
 ## Notes
 
 - **Apparent** wind. With no heading sensor, true wind direction isn't available. At anchor, apparent ≈ true.

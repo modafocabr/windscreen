@@ -7,6 +7,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-10
+
+### Fixed
+- "Giro 10 min" sparkline went haywire with the wind from astern: angles come as -180..180, so a
+  wind around 180° flipped between +179 and -179 and the line jumped from top to bottom. The series
+  is now unwrapped (each point follows the previous one by the shortest way) before it is drawn.
+  The swing value itself was already right.
+
+### Added
+- `SIM_ANGLE` in `tools/sim_signalk.py` to centre the simulated wind anywhere (e.g. 180 for astern).
+
 ### Changed
 - Docs review (EN and PT kept in sync):
   - READMEs: the kiosk's × button, the "no signal" / "no connection" overlays, `POST /api/where`,
@@ -49,6 +60,7 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/modafocabr/windscreen/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/modafocabr/windscreen/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/modafocabr/windscreen/releases/tag/v1.0.0

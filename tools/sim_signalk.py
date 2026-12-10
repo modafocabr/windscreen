@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # Fake Signal K server (websocket on :3000) sending simulated wind at 10 Hz.
 # For testing windscreen without a boat:  python3 tools/sim_signalk.py 3000
-import base64, hashlib, json, math, random, socket, struct, sys, threading, time
+import os, base64, hashlib, json, math, random, socket, struct, sys, threading, time
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 3000
+# Centre of the simulated apparent wind angle, degrees (negative = port). E.g. SIM_ANGLE=180 for
+# wind from astern, to test the +-180 wrap.
+CENTER = math.radians(float(os.environ.get("SIM_ANGLE", "20")))
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -29,15 +32,16 @@ def client(c):
     c.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                "Sec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
     t0 = time.time()
-    ang = 0.35
+    off = 0.0
     try:
         while True:
             t = time.time() - t0
             base = 17 + 3 * math.sin(t / 40.0)
             gust = 9 * max(0, math.sin(t / 7.0)) ** 6
             kn = max(0, base + gust + random.gauss(0, 1.2))
-            ang += random.gauss(0, 0.01) + 0.004 * math.sin(t / 15.0)
-            ang = max(-0.2, min(0.9, ang))
+            off += random.gauss(0, 0.01) + 0.004 * math.sin(t / 15.0)
+            off = max(-0.55, min(0.55, off))
+            ang = math.atan2(math.sin(CENTER + off), math.cos(CENTER + off))  # -pi..pi
             msg = {"context": "vessels.self", "updates": [{"timestamp": "x", "values": [
                 {"path": "environment.wind.speedApparent", "value": kn * 0.514444},
                 {"path": "environment.wind.angleApparent", "value": ang}]}]}
