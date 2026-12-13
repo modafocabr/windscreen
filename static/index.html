@@ -533,8 +533,15 @@
     // sem sinal
     const stale = !st.active;
     $("nosig").classList.toggle("show", stale);
-    $("nosigH").textContent = "SEM SINAL DO ANEMÔMETRO";
-    $("nosigT").textContent = st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados";
+    if (st.sk_auth) {
+      $("nosigH").textContent = "O SIGNAL K PEDE LOGIN";
+      $("nosigT").textContent = st.sk_auth === "invalid"
+        ? "o token do windscreen foi recusado (inválido ou expirado) · gere outro, veja o README"
+        : "\"Allow Readonly Access\" está desligado · configure um token, veja o README";
+    } else {
+      $("nosigH").textContent = "SEM SINAL DO ANEMÔMETRO";
+      $("nosigT").textContent = st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados";
+    }
     // eventos (novo recorde)
     for (const e of st.events || []) {
       if (e.ts > lastEventTs) {

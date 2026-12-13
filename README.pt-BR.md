@@ -104,9 +104,25 @@ O histórico e o `windscreen.env` são mantidos. O que mudou em cada versão est
 
 ### Requisitos
 
-- Signal K recebendo o vento em `environment.wind.speedApparent` / `angleApparent`. O windscreen conecta sem login, então, se a segurança do Signal K estiver ligada, o "Allow Readonly Access" precisa estar ativo.
+- Signal K recebendo o vento em `environment.wind.speedApparent` / `angleApparent`. Com a segurança do Signal K ligada, ou o "Allow Readonly Access" fica ativo, ou o windscreen precisa de um token (veja abaixo).
 - Desktop em **X11**. Wayland (o padrão do Raspberry Pi OS Bookworm) não é suportado, porque o kiosk depende de `xrandr`, `xset` e `xinput`. Pra trocar: `sudo raspi-config` → Advanced Options → Wayland → X11.
 - Python 3.7+, `chromium-browser` (ou `chromium`), `xset` e `xrandr` (x11-xserver-utils), e `xinput` pro mapeamento do touch. O instalador avisa se faltar alguma coisa.
+
+### Signal K com segurança
+
+Se o "Allow Readonly Access" estiver desligado no Signal K (Security → Settings), o servidor aceita a conexão mas não manda nada sem login. O windscreen percebe, avisa no log e a página mostra **"O SIGNAL K PEDE LOGIN"**. Dê a ele um token só de leitura:
+
+1. No admin do Signal K, **Security → Users → Add**: User ID `windscreen`, qualquer senha (ela não é usada), Permissions **Read Only**, e **Apply**.
+2. No Pi, gere o token desse usuário e salve onde o windscreen procura:
+   ```bash
+   "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u windscreen -e 10y -s ~/.signalk/security.json > ~/windscreen/sk-token
+   chmod 600 ~/windscreen/sk-token
+   sudo systemctl restart windscreen
+   ```
+   O `-e 10y` é a validade do token. Se o `npm root -g` apontar pra um lugar sem o signalk-server, procure o `signalk-generate-token` com `which signalk-generate-token`.
+3. O log deve mostrar `conectado ao SignalK ... com token`.
+
+O token só tem as permissões do usuário `windscreen`, então ele lê mas nunca altera nada. Ele para de valer se o usuário for apagado ou se a chave secreta do servidor mudar; aí a página avisa que o token foi recusado e é só gerar outro. O arquivo `sk-token` é mantido pelo instalador e pelo desinstalador.
 
 ### Configuração
 
@@ -121,6 +137,8 @@ Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windsc
 | `WS_KIOSK` | `1` | `0` = não abre navegador, só serve a página |
 | `WS_HTTP_PORT` | `8099` | |
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
+| `WS_SK_TOKEN_FILE` | `~/windscreen/sk-token` | arquivo com o token do Signal K (veja acima) |
+| `WS_SK_TOKEN` | *(vazio)* | o próprio token; tem prioridade sobre o arquivo |
 | `WS_RETENTION_DAYS` | `365` | histórico detalhado; o resumo diário é eterno |
 | `WS_FLAG` | `/dev/shm/wind_active` | flag pros seus próprios scripts (a linha do `screen-idle.sh` espera o caminho padrão) |
 | `WS_DB` | `~/windscreen/wind.db` | banco SQLite |
