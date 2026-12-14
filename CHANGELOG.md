@@ -7,8 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-### Changed
-- Repository housekeeping: no code changes.
+## [1.1.0] - 2026-12-13
+
+### Added
+- Signal K token support, for servers with security on and "Allow Readonly Access" off. In that
+  case Signal K accepts the WebSocket but sends no data, so the wind screen silently never opened.
+  windscreen now sends `Authorization: Bearer <token>` from `~/windscreen/sk-token` (or
+  `WS_SK_TOKEN` / `WS_SK_TOKEN_FILE`), checks the REST API to tell when a login is required, logs a
+  clear warning, and the page shows "O SIGNAL K PEDE LOGIN" (missing or refused token). README:
+  new "Signal K with security on" section with the read-only user and `signalk-generate-token` steps.
 
 ## [1.0.2] - 2026-12-10
 
@@ -63,7 +70,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/modafocabr/windscreen/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/modafocabr/windscreen/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/modafocabr/windscreen/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/modafocabr/windscreen/releases/tag/v1.0.0

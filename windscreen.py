@@ -53,6 +53,10 @@ def env(name, default):
 CFG = {
     "sk_host": env("SK_HOST", "127.0.0.1"),
     "sk_port": env("SK_PORT", 3000),
+    # Signal K com seguranca e sem "Allow Readonly Access": precisa de token (veja o README).
+    # WS_SK_TOKEN tem prioridade; senao le o arquivo (padrao ~/windscreen/sk-token).
+    "sk_token": env("WS_SK_TOKEN", ""),
+    "sk_token_file": env("WS_SK_TOKEN_FILE", os.path.join(BASE, "sk-token")),
     "http_port": env("WS_HTTP_PORT", 8099),
     "db": env("WS_DB", os.path.join(BASE, "wind.db")),
     "static": os.path.join(BASE, "static"),
@@ -81,7 +85,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 
 log = logging.getLogger("windscreen")
 
@@ -89,9 +93,41 @@ log = logging.getLogger("windscreen")
 # --------------------------------------------------------------------------------------
 # Cliente WebSocket minimo (RFC 6455), so o necessario pra assinar o SignalK
 # --------------------------------------------------------------------------------------
+def sk_token():
+    """Token do Signal K: variavel WS_SK_TOKEN ou o arquivo sk-token (lido a cada conexao)."""
+    if CFG["sk_token"]:
+        return CFG["sk_token"].strip()
+    try:
+        with open(CFG["sk_token_file"]) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def sk_needs_login():
+    """True se o Signal K recusa leitura sem login (seguranca ligada e Allow Readonly Access
+    desligado). Nesse caso o WebSocket conecta normalmente mas nao manda dado nenhum, entao a
+    unica forma de perceber e perguntar pela API REST."""
+    import urllib.error
+    import urllib.request
+    url = "http://{}:{}/signalk/v1/api/vessels/self".format(CFG["sk_host"], CFG["sk_port"])
+    req = urllib.request.Request(url)
+    tok = sk_token()
+    if tok:
+        req.add_header("Authorization", "Bearer " + tok)
+    try:
+        urllib.request.urlopen(req, timeout=5).close()
+        return False
+    except urllib.error.HTTPError as e:
+        return e.code in (401, 403)
+    except Exception:
+        return False  # sem resposta: o problema e outro, o reconnect cuida
+
+
 class WSClient:
-    def __init__(self, host, port, path):
+    def __init__(self, host, port, path, token=""):
         self.host, self.port, self.path = host, port, path
+        self.token = token
         self.sock = None
         self.buf = b""
         self.ping_out = False
@@ -102,8 +138,9 @@ class WSClient:
         key = base64.b64encode(os.urandom(16)).decode()
         req = (
             "GET {} HTTP/1.1\r\nHost: {}:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            "Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-        ).format(self.path, self.host, self.port, key)
+            "Sec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n{}\r\n"
+        ).format(self.path, self.host, self.port, key,
+                 "Authorization: Bearer {}\r\n".format(self.token) if self.token else "")
         s.sendall(req.encode())
         data = b""
         while b"\r\n\r\n" not in data:
@@ -114,7 +151,10 @@ class WSClient:
         head, self.buf = data.split(b"\r\n\r\n", 1)
         status = head.split(b"\r\n", 1)[0]
         if b" 101 " not in status + b" ":
-            raise ConnectionError("handshake recusado: " + status.decode(errors="replace"))
+            msg = status.decode(errors="replace")
+            if b" 401 " in status + b" ":
+                msg += " (token do Signal K invalido ou expirado: gere outro, veja o README)"
+            raise ConnectionError("handshake recusado: " + msg)
         # Sem dado por idle_s manda um ping; sem resposta ate o proximo timeout, a conexao
         # esta morta (meia-aberta, ex.: SignalK em outra maquina e a rede caiu) e reconecta.
         s.settimeout(CFG["idle_s"])
@@ -340,6 +380,7 @@ class Wind:
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.seq = 0
+        self.sk_auth = None  # None = ok; "missing"/"invalid" = Signal K exige token
         self.last_t = 0.0
         self.speed = None   # nos (instantaneo)
         self.angle = None   # graus, -180..180, negativo = bombordo
@@ -600,11 +641,22 @@ def signalk_reader(wind, stop):
     }
     delay = 2
     while not stop.is_set():
-        ws = WSClient(CFG["sk_host"], CFG["sk_port"], path)
+        tok = sk_token()
+        ws = WSClient(CFG["sk_host"], CFG["sk_port"], path, tok)
         try:
             ws.connect()
             ws.send_text(json.dumps(sub))
-            log.info("conectado ao SignalK %s:%s", CFG["sk_host"], CFG["sk_port"])
+            log.info("conectado ao SignalK %s:%s%s", CFG["sk_host"], CFG["sk_port"],
+                     " com token" if tok else "")
+            need = sk_needs_login()
+            wind.sk_auth = "invalid" if (need and tok) else "missing" if need else None
+            if need:
+                log.warning(
+                    "o SignalK exige login e nao vai mandar dado nenhum: %s. Veja no README a secao "
+                    "'Signal K with security on'.",
+                    "o token em %s foi recusado (invalido ou expirado)" % (
+                        "WS_SK_TOKEN" if CFG["sk_token"] else CFG["sk_token_file"]) if tok
+                    else "\"Allow Readonly Access\" esta desligado e nao ha token")
             delay = 2
             while not stop.is_set():
                 msg = json.loads(ws.recv_text())
@@ -632,6 +684,8 @@ def signalk_reader(wind, stop):
                         # usa o relogio local: o timestamp do NASA nao tem hora propria
                         wind.on_wind(time.time(), sp, an)
         except Exception as e:
+            if " 401 " in str(e):
+                wind.sk_auth = "invalid"
             log.warning("SignalK: %s (tentando de novo em %ss)", e, delay)
         finally:
             ws.close()
@@ -926,7 +980,7 @@ RANGES = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
 
 def make_handler(wind, store, kiosk):
     def full_state():
-        st = wind.state({"kiosk": kiosk.on, "dismissed": kiosk.dismissed})
+        st = wind.state({"kiosk": kiosk.on, "dismissed": kiosk.dismissed, "sk_auth": wind.sk_auth})
         return st
 
     class H(BaseHTTPRequestHandler):

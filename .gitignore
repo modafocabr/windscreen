@@ -3,3 +3,4 @@ wind.db-*
 windscreen.env
 __pycache__/
 *.pyc
+sk-token
