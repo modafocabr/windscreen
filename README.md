@@ -144,6 +144,16 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `WS_DB` | `~/windscreen/wind.db` | SQLite database |
 | `WS_DISPLAY` / `WS_XAUTHORITY` | `:0` / `~/.Xauthority` | X display used for the kiosk and the X tools |
 | `WS_PROFILE` | `~/.windscreen-chromium` | Chromium profile used by the kiosk |
+| `WS_ANCHOR_FLAG` | `/dev/shm/anchor_screen` | anchorscreen's flag (see below); empty = ignore it |
+
+### Sharing the DSI with anchorscreen
+
+[anchorscreen](https://github.com/modafocabr/anchorscreen) (anchor alarm) can share the DSI. While its window is
+open on the DSI (anchor down) it keeps `/dev/shm/anchor_screen`, renewed every 10 s; while that flag is fresh (under
+60 s old) windscreen doesn't open its own window, and anchorscreen shows wind and anchor side by side in its window, using
+this page's compact layout (`?layout=half`, 400x480: live wind on top, gust and maximums below). Everything else
+is unchanged: windscreen still detects the instruments, keeps the history and the `/dev/shm/wind_active` flag.
+Without anchorscreen installed nothing changes.
 
 ## API
 
@@ -156,7 +166,8 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `POST /api/dismiss` | close the kiosk until the next instrument cycle |
 | `POST /api/where` | used by the kiosk page (`?kiosk=1`) to report its window position; localhost only |
 
-Add `?theme=day|night` to force the theme and `?testebanner` to preview the record banner.
+Add `?theme=day|night` to force the theme, `?layout=half` for the compact half-screen layout and `?testebanner` to
+preview the record banner.
 
 ## Testing without a boat
 

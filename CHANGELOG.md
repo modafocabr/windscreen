@@ -7,6 +7,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+### Added
+- Compact half-screen layout, `?layout=half` (400x480): live wind and angle on top, gust, mean, session maximum and
+  record below.
+- Sharing the DSI with anchorscreen: while `/dev/shm/anchor_screen` is fresh (`WS_ANCHOR_FLAG`, kept by
+  anchorscreen while its window is on the DSI, renewed every 10 s, ignored after 60 s) windscreen doesn't open its
+  own window; anchorscreen shows wind and
+  anchor side by side. Nothing changes without anchorscreen.
+
+### Fixed
+- Browsers closing their connection no longer print tracebacks to the journal.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added
@@ -70,7 +83,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/modafocabr/windscreen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/modafocabr/windscreen/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/modafocabr/windscreen/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/modafocabr/windscreen/compare/v1.0.0...v1.0.1
