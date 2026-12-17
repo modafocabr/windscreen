@@ -74,6 +74,10 @@ CFG = {
     # de 7" o touch parava de responder depois que o X desligava o painel (edt_ft5x06 error -121).
     # O apagar da tela fica so por conta do backlight (screen-idle.sh).
     "no_dpms": env("WS_NO_DPMS", True),
+    # Tela compartilhada com o anchorscreen: enquanto este arquivo existir (e for renovado), a
+    # janela do anchorscreen esta aberta na DSI mostrando o vento na metade dela; o windscreen
+    # nao abre a propria janela. Vazio = ignora. Sem o anchorscreen, nada muda.
+    "anchor_flag": env("WS_ANCHOR_FLAG", "/dev/shm/anchor_screen"),
     "stale_s": 5.0,          # sem amostra ha mais que isso = sem sinal
     "on_after_s": 2.0,       # sinal estavel por 2 s = instrumentos ligados
     "off_after_s": 30.0,     # sem sinal por 30 s = instrumentos desligados
@@ -85,7 +89,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 log = logging.getLogger("windscreen")
 
@@ -887,6 +891,18 @@ class Kiosk:
         same_size = abs(sw - wd) <= 2 and abs(sh - ht) <= 2
         return inside and same_size
 
+    @staticmethod
+    def anchor_screen(now):
+        """Janela do anchorscreen aberta na DSI: ele renova o flag a cada 10 s. Flag velho (o
+        anchorscreen morreu sem apagar) nao conta, pra tela de vento nunca sumir por engano."""
+        p = CFG["anchor_flag"]
+        if not p:
+            return False
+        try:
+            return abs(now - os.stat(p).st_mtime) < 60  # abs: relogio do Pi (sem RTC) que pulou
+        except OSError:
+            return False
+
     def dismiss(self):
         with self.lock:
             self.dismissed = True
@@ -905,13 +921,15 @@ class Kiosk:
             else:
                 self.since_active = None
                 self.since_inactive = self.since_inactive or now
+            anchor = self.anchor_screen(now)
             if not self.on and act and now - self.since_active >= CFG["on_after_s"] and self.wind.streaming(now):
                 self.on = True
                 self.dismissed = False
                 self._flag(True)
                 log.info("vento chegando: instrumentos ligados")
                 self._wake_x()
-                self._launch()
+                if not anchor:
+                    self._launch()
             elif self.on and not act and now - self.since_inactive >= CFG["off_after_s"]:
                 self.on = False
                 self.dismissed = False
@@ -920,6 +938,14 @@ class Kiosk:
                 log.info("sem vento: instrumentos desligados")
             elif self.on and not self.dismissed:
                 self._flag(True)  # renova (e recria se alguem apagou)
+                if anchor:
+                    # ancora no fundo: o anchorscreen mostra o vento (meia tela) na janela dele
+                    if self.proc is not None:
+                        log.info("ancora no fundo: o vento aparece na meia tela do anchorscreen")
+                        self._kill()
+                    if now - self.last_wake >= 10:
+                        self._wake_x()
+                    return
                 dead = self.proc is None or self.proc.poll() is not None
                 if now - self.last_wake >= 10:
                     self._wake_x()  # impede o X de apagar a imagem (protetor de tela / DPMS)
@@ -1081,6 +1107,14 @@ def make_handler(wind, store, kiosk):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        # navegador que fecha a conexao (aba fechada, celular bloqueado) nao e erro: sem
+        # traceback no journal. O resto vira uma linha de log.
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionError, socket.timeout)):
+            return
+        log.warning("http: erro com %s: %r", client_address[0], e)
 
 
 # --------------------------------------------------------------------------------------
