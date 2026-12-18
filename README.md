@@ -184,6 +184,7 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 - **Apparent** wind. With no heading sensor, true wind direction isn't available. At anchor, apparent ≈ true.
 - Gust = max of 3-s averages over 10 min (WMO convention); "peak" = highest single sample.
 - **Official 7" DSI and X blanking:** on our Pi, X's screensaver/DPMS (600 s) blanked the picture even with the backlight on, and the touch stopped responding with `edt_ft5x06 ... error: -121` in `dmesg`. Our guess is that the touch controller loses power when DRM powers the panel down. That's why windscreen turns X DPMS off by default (`WS_NO_DPMS=1`) and leaves blanking to the backlight. (Our own touch panel later turned out to be faulty as well, so we run it with the `edt_ft5x06` module blacklisted and use a mouse.)
+- **Own domain with HTTPS:** windscreen can sit behind Caddy (for example `https://wind.example.com/` over Tailscale), next to anchorscreen; the steps are in anchorscreen's README, ["Your own domain with HTTPS"](https://github.com/modafocabr/anchorscreen#your-own-domain-with-https-optional). Behind the proxy every request comes from 127.0.0.1, so a request with a proxy header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) is never treated as the kiosk.
 - Records are only as good as your sensor and its mounting. 😉
 
 ## References

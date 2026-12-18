@@ -89,7 +89,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 log = logging.getLogger("windscreen")
 
@@ -1056,7 +1056,11 @@ def make_handler(wind, store, kiosk):
                 return self._send(200, {"ok": True})
             if u.path == "/api/where":
                 # so a janela do kiosk, aberta no proprio Pi, informa a posicao
-                if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                # atras de um proxy reverso no Pi (ex.: Caddy com dominio) todo mundo chega de
+                # 127.0.0.1: com cabecalho de proxy nao e o kiosk
+                proxied = any(self.headers.get(h) is not None
+                              for h in ("X-Forwarded-For", "Forwarded", "X-Real-IP"))
+                if proxied or self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
                     return self._send(403, {"error": "local only"})
                 try:
                     n = min(int(self.headers.get("Content-Length") or 0), 4096)
