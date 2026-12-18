@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-18
+
+### Fixed
+- Behind a reverse proxy on the Pi (for example Caddy serving your own domain) every request comes from 127.0.0.1,
+  so `POST /api/where`, meant only for the kiosk window, was open to anyone reaching the proxy. Requests carrying a
+  proxy header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) are no longer treated as the kiosk.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added
@@ -83,7 +90,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/modafocabr/windscreen/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/modafocabr/windscreen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/modafocabr/windscreen/compare/v1.0.2...v1.1.0
 [1.0.2]: https://github.com/modafocabr/windscreen/compare/v1.0.1...v1.0.2

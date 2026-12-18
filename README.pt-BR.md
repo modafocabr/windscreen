@@ -184,6 +184,7 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 - O vento é **aparente**. Sem sensor de proa (bússola), não dá pra ter a direção do vento real. Fundeado, aparente ≈ real.
 - Rajada = maior média de 3 s em 10 min (critério OMM); "pico" = maior amostra isolada.
 - **DSI oficial de 7" e o apagar do X:** no nosso Pi, o protetor de tela/DPMS do X (600 s) apagava a imagem mesmo com o backlight aceso, e o touch parava de responder com `edt_ft5x06 ... error: -121` no `dmesg`. A nossa suspeita é que o controlador do touch perde energia quando o DRM desliga o painel. Por isso o windscreen desliga o DPMS do X por padrão (`WS_NO_DPMS=1`) e deixa o apagar só pro backlight. (Depois descobrimos que o nosso touch também tinha defeito de hardware, então rodamos com o módulo `edt_ft5x06` na blacklist e usamos mouse.)
+- **Domínio próprio com HTTPS:** o windscreen pode ficar atrás do Caddy (por exemplo `https://vento.exemplo.com.br/` pelo Tailscale), junto com o anchorscreen; os passos estão no README do anchorscreen, ["Seu próprio domínio com HTTPS"](https://github.com/modafocabr/anchorscreen/blob/main/README.pt-BR.md#seu-pr%C3%B3prio-dom%C3%ADnio-com-https-opcional). Atrás do proxy toda requisição vem de 127.0.0.1, então requisição com cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) nunca conta como o kiosk.
 - O recorde é tão bom quanto o seu sensor e a instalação dele no mastro. 😉
 
 ## Referências
