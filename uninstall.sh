@@ -18,7 +18,10 @@ rm -rf "$HOME_DIR/.windscreen-chromium"   # perfil do Chromium do kiosk
 # tira so a linha que o install.sh colocou no script de backlight
 if grep -qF "$MARK" "$IDLE" 2>/dev/null; then
   as_user sed -i "\\|$MARK|d" "$IDLE"
-  pkill -f "$(basename "$IDLE")"; sleep 1
+  pkill -u "$RUN_USER" -f "bash $IDLE" || true
+  freed=0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && { freed=1; break; }; sleep 0.5; done
+  [ "$freed" = 1 ] || echo "WARNING: the old $IDLE is still running (started by another user?) - the change takes effect after a reboot"
   as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
 fi
 echo "removed (history kept in $DEST/wind.db)"

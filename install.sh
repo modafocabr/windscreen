@@ -50,6 +50,8 @@ if [ "$SRC" != "$DEST" ]; then
   [ -f "$DEST/windscreen.env" ] || cp "$SRC/windscreen.env.example" "$DEST/windscreen.env" 2>/dev/null || true
 fi
 [ -f "$DEST/windscreen.env" ] || cp "$SRC/windscreen.env.example" "$DEST/windscreen.env" 2>/dev/null || touch "$DEST/windscreen.env"
+chmod 600 "$DEST/windscreen.env"   # may hold WS_SK_TOKEN
+[ -f "$DEST/sk-token" ] && chmod 600 "$DEST/sk-token"
 chown -R "$RUN_USER": "$DEST" 2>/dev/null || true
 chmod +x "$DEST/windscreen.py"
 echo "files in $DEST"
@@ -81,11 +83,13 @@ echo "service windscreen running"
 
 # optional: custom backlight idle script (see tools/screen-idle.sh)
 if [ -f "$IDLE" ]; then
-  if grep -q "windscreen" "$IDLE"; then
+  if grep -qF "$MARK" "$IDLE"; then
     echo "$IDLE already patched"
   else
-    as_user cp "$IDLE" "$IDLE.bak-windscreen"
-    as_user python3 - "$IDLE" "$MARK" <<'EOF'
+    # muda uma copia, confere a sintaxe e so depois troca: um erro nunca deixa o backlight parado
+    TMP_IDLE="$IDLE.tmp-windscreen"
+    as_user cp -p "$IDLE" "$TMP_IDLE"
+    if as_user python3 - "$TMP_IDLE" "$MARK" <<'EOF2' && bash -n "$TMP_IDLE"; then
 import sys
 path, mark = sys.argv[1], sys.argv[2]
 lines = open(path).read().split("\n")
@@ -99,13 +103,23 @@ for l in lines:
 if not done:
     sys.exit("xprintidle line not found in " + path + ", nothing changed")
 open(path, "w").write("\n".join(out))
-print("patched " + path + " (backup: " + path + ".bak-windscreen)")
-EOF
-    bash -n "$IDLE" && echo "syntax ok"
-    pkill -f "$(basename "$IDLE")" || true
-    sleep 1
-    as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
-    echo "$IDLE restarted"
+EOF2
+      [ -f "$IDLE.bak-windscreen" ] || as_user cp -p "$IDLE" "$IDLE.bak-windscreen"
+      as_user sh -c 'cat "$1" > "$2"' sh "$TMP_IDLE" "$IDLE"
+      echo "patched $IDLE (backup: $IDLE.bak-windscreen)"
+      # so o script rodando (iniciado como "bash $IDLE" pelo autostart), nao um editor aberto
+      pkill -u "$RUN_USER" -f "bash $IDLE" || true
+      # os filhos da copia antiga (sleep, curl) seguram o flock por alguns segundos: espera,
+      # senao a copia nova sai na hora e a tela fica sem controle
+      freed=0
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do as_user flock -n /tmp/screen-idle.lock true 2>/dev/null && { freed=1; break; }; sleep 0.5; done
+      [ "$freed" = 1 ] || echo "WARNING: the old $IDLE is still running (started by another user?) - the change takes effect after a reboot"
+      as_user setsid "$IDLE" >/dev/null 2>&1 < /dev/null &
+      echo "$IDLE restarted"
+    else
+      echo "WARNING: could not patch $IDLE - left as it was"
+    fi
+    rm -f "$TMP_IDLE"
   fi
 else
   echo "no $IDLE found - skipped (only needed if you use a custom backlight idle script)"
