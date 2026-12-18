@@ -826,7 +826,7 @@
      So na tela do kiosk (aberta em localhost). No celular o X fecharia a tela da DSI. */
   if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname)) $("closeBtn").style.display = "none";
   $("closeBtn").onclick = async () => {
-    try { await fetch("/api/dismiss", { method: "POST" }); } catch (e) {}
+    try { await fetch("/api/dismiss", { method: "POST", headers: { "X-Windscreen": "1" } }); } catch (e) {}
     try { window.close(); } catch (e) {}
   };
 
@@ -853,7 +853,11 @@
       if (st.speed != null && live.s == null) live = { s: st.speed, a: st.angle, t: st.last_t };
       renderState();
     });
-    es.onerror = () => { $("dot").classList.remove("on"); };
+    es.onerror = () => {
+      $("dot").classList.remove("on");
+      // erro HTTP (503, servico reiniciando) fecha o EventSource de vez: reabre sozinho
+      if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+    };
   }
 
   /* A janela do kiosk (aberta pelo windscreen.py com ?kiosk=1) informa onde esta. Se um hotplug

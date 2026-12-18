@@ -115,7 +115,7 @@ Se o "Allow Readonly Access" estiver desligado no Signal K (Security → Setting
 1. No admin do Signal K, **Security → Users → Add**: User ID `windscreen`, qualquer senha (ela não é usada), Permissions **Read Only**, e **Apply**.
 2. No Pi, gere o token desse usuário e salve onde o windscreen procura:
    ```bash
-   "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u windscreen -e 10y -s ~/.signalk/security.json > ~/windscreen/sk-token
+   (umask 077; "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u windscreen -e 10y -s ~/.signalk/security.json > ~/windscreen/sk-token)
    chmod 600 ~/windscreen/sk-token
    sudo systemctl restart windscreen
    ```
@@ -136,6 +136,10 @@ Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windsc
 | `WS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X, pra ele nunca apagar o painel; o apagar fica só com o backlight |
 | `WS_KIOSK` | `1` | `0` = não abre navegador, só serve a página |
 | `WS_HTTP_PORT` | `8099` | |
+| `WS_ALLOWED_HOSTS` | `openplotter,openplotter.local` | nomes aceitos no cabeçalho `Host` (IPs e `localhost` sempre são); ponha aqui o seu domínio. Protege contra DNS rebinding |
+| `WS_ALLOWED_NETS` | LANs privadas, Tailscale `100.64.0.0/10`, loopback | quem pode abrir a página; atrás do Caddy no Pi, vale o último endereço do `X-Forwarded-For`. `127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` = só o Pi e o Tailscale |
+| `WS_MAX_CONNS` | `64` | conexões simultâneas de fora do Pi |
+| `WS_MAX_STREAMS` | `16` | páginas abertas ao vivo ao mesmo tempo (Server-Sent Events), contando o proxy |
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | servidor Signal K |
 | `WS_SK_TOKEN_FILE` | `~/windscreen/sk-token` | arquivo com o token do Signal K (veja acima) |
 | `WS_SK_TOKEN` | *(vazio)* | o próprio token; tem prioridade sobre o arquivo |
@@ -163,7 +167,7 @@ Sem o anchorscreen instalado, nada muda.
 | `GET /api/history?range=15m\|1h\|6h\|24h` | séries reduzidas (média, rajada, ângulo) |
 | `GET /api/top` | recorde + 30 dias mais ventosos |
 | `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) e `state` (1 Hz) |
-| `POST /api/dismiss` | fecha o kiosk até o próximo ciclo do instrumento |
+| `POST /api/dismiss` | fecha o kiosk até o próximo ciclo do instrumento; só do próprio Pi, com o cabeçalho `X-Windscreen: 1` |
 | `POST /api/where` | usado pela página do kiosk (`?kiosk=1`) pra informar a posição da janela; só localhost |
 
 Use `?theme=day|night` pra forçar o tema, `?layout=half` pro layout compacto de meia tela e `?testebanner` pra
@@ -184,7 +188,7 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 - O vento é **aparente**. Sem sensor de proa (bússola), não dá pra ter a direção do vento real. Fundeado, aparente ≈ real.
 - Rajada = maior média de 3 s em 10 min (critério OMM); "pico" = maior amostra isolada.
 - **DSI oficial de 7" e o apagar do X:** no nosso Pi, o protetor de tela/DPMS do X (600 s) apagava a imagem mesmo com o backlight aceso, e o touch parava de responder com `edt_ft5x06 ... error: -121` no `dmesg`. A nossa suspeita é que o controlador do touch perde energia quando o DRM desliga o painel. Por isso o windscreen desliga o DPMS do X por padrão (`WS_NO_DPMS=1`) e deixa o apagar só pro backlight. (Depois descobrimos que o nosso touch também tinha defeito de hardware, então rodamos com o módulo `edt_ft5x06` na blacklist e usamos mouse.)
-- **Domínio próprio com HTTPS:** o windscreen pode ficar atrás do Caddy (por exemplo `https://vento.exemplo.com.br/` pelo Tailscale), junto com o anchorscreen; os passos estão no README do anchorscreen, ["Seu próprio domínio com HTTPS"](https://github.com/modafocabr/anchorscreen/blob/main/README.pt-BR.md#seu-pr%C3%B3prio-dom%C3%ADnio-com-https-opcional). Atrás do proxy toda requisição vem de 127.0.0.1, então requisição com cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) nunca conta como o kiosk.
+- **Domínio próprio com HTTPS:** o windscreen pode ficar atrás do Caddy (por exemplo `https://vento.exemplo.com.br/` pelo Tailscale), junto com o anchorscreen; os passos estão no README do anchorscreen, ["Seu próprio domínio com HTTPS"](https://github.com/modafocabr/anchorscreen/blob/main/README.pt-BR.md#seu-pr%C3%B3prio-dom%C3%ADnio-com-https-opcional). Atrás do proxy toda requisição vem de 127.0.0.1, então requisição com cabeçalho de proxy (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) nunca conta como o kiosk, e a checagem de rede usa o último endereço do `X-Forwarded-For`. Ponha o domínio no `WS_ALLOWED_HOSTS` do `~/windscreen/windscreen.env` (`WS_ALLOWED_HOSTS=openplotter,openplotter.local,vento.exemplo.com.br`), senão a página responde 421.
 - O recorde é tão bom quanto o seu sensor e a instalação dele no mastro. 😉
 
 ## Referências

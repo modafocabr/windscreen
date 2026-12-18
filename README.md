@@ -115,7 +115,7 @@ If "Allow Readonly Access" is off in Signal K (Security → Settings), the serve
 1. In the Signal K admin, **Security → Users → Add**: User ID `windscreen`, any password (it isn't used), Permissions **Read Only**, then **Apply**.
 2. On the Pi, generate a token for that user and save it where windscreen looks for it:
    ```bash
-   "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u windscreen -e 10y -s ~/.signalk/security.json > ~/windscreen/sk-token
+   (umask 077; "$(npm root -g)/signalk-server/bin/signalk-generate-token" -u windscreen -e 10y -s ~/.signalk/security.json > ~/windscreen/sk-token)
    chmod 600 ~/windscreen/sk-token
    sudo systemctl restart windscreen
    ```
@@ -136,6 +136,10 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `WS_NO_DPMS` | `1` | turn off X screensaver/DPMS so X never blanks the panel; blanking is left to the backlight |
 | `WS_KIOSK` | `1` | `0` = don't open a browser, only serve the page |
 | `WS_HTTP_PORT` | `8099` | |
+| `WS_ALLOWED_HOSTS` | `openplotter,openplotter.local` | names accepted in the `Host` header (IPs and `localhost` always are); add your own domain here. Protects against DNS rebinding |
+| `WS_ALLOWED_NETS` | private LANs, Tailscale `100.64.0.0/10`, loopback | who may open the page; behind Caddy on the Pi, checked on the last `X-Forwarded-For` address. `127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` = only the Pi and Tailscale |
+| `WS_MAX_CONNS` | `64` | simultaneous connections from outside the Pi |
+| `WS_MAX_STREAMS` | `16` | pages open live at the same time (Server-Sent Events), proxy included |
 | `SK_HOST` / `SK_PORT` | `127.0.0.1` / `3000` | Signal K server |
 | `WS_SK_TOKEN_FILE` | `~/windscreen/sk-token` | file with the Signal K token (see above) |
 | `WS_SK_TOKEN` | *(empty)* | the token itself; takes priority over the file |
@@ -163,7 +167,7 @@ Without anchorscreen installed nothing changes.
 | `GET /api/history?range=15m\|1h\|6h\|24h` | downsampled series (mean, gust, angle) |
 | `GET /api/top` | record + 30 windiest days |
 | `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) and `state` (1 Hz) |
-| `POST /api/dismiss` | close the kiosk until the next instrument cycle |
+| `POST /api/dismiss` | close the kiosk until the next instrument cycle; only from the Pi itself, with the header `X-Windscreen: 1` |
 | `POST /api/where` | used by the kiosk page (`?kiosk=1`) to report its window position; localhost only |
 
 Add `?theme=day|night` to force the theme, `?layout=half` for the compact half-screen layout and `?testebanner` to
@@ -184,7 +188,7 @@ WS_KIOSK=0 WS_TOUCH= WS_NO_DPMS=0 WS_DB=/tmp/wind.db WS_FLAG=/tmp/wind_active py
 - **Apparent** wind. With no heading sensor, true wind direction isn't available. At anchor, apparent ≈ true.
 - Gust = max of 3-s averages over 10 min (WMO convention); "peak" = highest single sample.
 - **Official 7" DSI and X blanking:** on our Pi, X's screensaver/DPMS (600 s) blanked the picture even with the backlight on, and the touch stopped responding with `edt_ft5x06 ... error: -121` in `dmesg`. Our guess is that the touch controller loses power when DRM powers the panel down. That's why windscreen turns X DPMS off by default (`WS_NO_DPMS=1`) and leaves blanking to the backlight. (Our own touch panel later turned out to be faulty as well, so we run it with the `edt_ft5x06` module blacklisted and use a mouse.)
-- **Own domain with HTTPS:** windscreen can sit behind Caddy (for example `https://wind.example.com/` over Tailscale), next to anchorscreen; the steps are in anchorscreen's README, ["Your own domain with HTTPS"](https://github.com/modafocabr/anchorscreen#your-own-domain-with-https-optional). Behind the proxy every request comes from 127.0.0.1, so a request with a proxy header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) is never treated as the kiosk.
+- **Own domain with HTTPS:** windscreen can sit behind Caddy (for example `https://wind.example.com/` over Tailscale), next to anchorscreen; the steps are in anchorscreen's README, ["Your own domain with HTTPS"](https://github.com/modafocabr/anchorscreen#your-own-domain-with-https-optional). Behind the proxy every request comes from 127.0.0.1, so a request with a proxy header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`) is never treated as the kiosk, and the network check uses the last `X-Forwarded-For` address. Add the domain to `WS_ALLOWED_HOSTS` in `~/windscreen/windscreen.env` (`WS_ALLOWED_HOSTS=openplotter,openplotter.local,wind.example.com`), or the page answers 421.
 - Records are only as good as your sensor and its mounting. 😉
 
 ## References

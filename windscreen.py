@@ -18,6 +18,7 @@ Python 3.7+ (so biblioteca padrao).
 import base64
 import collections
 import datetime
+import ipaddress
 import json
 import logging
 import math
@@ -58,6 +59,13 @@ CFG = {
     "sk_token": env("WS_SK_TOKEN", ""),
     "sk_token_file": env("WS_SK_TOKEN_FILE", os.path.join(BASE, "sk-token")),
     "http_port": env("WS_HTTP_PORT", 8099),
+    # Quem pode abrir a pagina: nomes aceitos no Host (IP e localhost sempre) e redes de origem.
+    # Atras do Caddy no proprio Pi, a rede vale para o endereco do X-Forwarded-For.
+    "allowed_hosts": env("WS_ALLOWED_HOSTS", "openplotter,openplotter.local"),
+    "allowed_nets": env("WS_ALLOWED_NETS", "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,"
+                                           "100.64.0.0/10,fc00::/7,fe80::/10"),
+    "max_conns": env("WS_MAX_CONNS", 64),       # conexoes simultaneas de fora do Pi
+    "max_streams": env("WS_MAX_STREAMS", 16),   # paginas abertas ao vivo (SSE), contando o Caddy
     "db": env("WS_DB", os.path.join(BASE, "wind.db")),
     "static": os.path.join(BASE, "static"),
     "flag": env("WS_FLAG", "/dev/shm/wind_active"),
@@ -89,7 +97,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 log = logging.getLogger("windscreen")
 
@@ -1002,6 +1010,73 @@ class Kiosk:
 # HTTP + SSE
 # --------------------------------------------------------------------------------------
 RANGES = {"15m": 900, "1h": 3600, "6h": 21600, "24h": 86400}
+PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
+STREAM_MAX_S = 600
+
+
+def _ip(addr):
+    try:
+        ip = ipaddress.ip_address(str(addr).split("%", 1)[0])
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def is_loopback(addr):
+    ip = _ip(addr)
+    return ip is not None and ip.is_loopback
+
+
+def host_allowed(host_header):
+    """Aceita IP (v4/v6), localhost e os nomes de WS_ALLOWED_HOSTS. Um ataque de DNS rebinding
+    chega com o nome do dominio do atacante no Host, e ai e recusado."""
+    if not host_header:
+        return False
+    h = host_header.strip().lower()
+    if h.startswith("["):
+        h = h[1:].split("]", 1)[0]
+    elif h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    if h == "localhost" or _ip(h) is not None:
+        return True
+    return h in [n.strip().lower() for n in CFG["allowed_hosts"].split(",") if n.strip()]
+
+
+_nets_cache = {}
+
+
+def client_allowed(addr):
+    """O cliente esta numa das redes de WS_ALLOWED_NETS (LAN do barco, Tailscale, o Pi)?"""
+    spec = CFG["allowed_nets"]
+    nets = _nets_cache.get(spec)
+    if nets is None:
+        nets = []
+        for n in spec.split(","):
+            n = n.strip()
+            if n:
+                try:
+                    nets.append(ipaddress.ip_network(n, strict=False))
+                except ValueError:
+                    log.warning("WS_ALLOWED_NETS: rede invalida %r ignorada", n)
+        _nets_cache[spec] = nets
+    ip = _ip(addr)
+    return ip is not None and any(ip.version == n.version and ip in n for n in nets)
+
+
+def forwarded_client(peer, xff):
+    """Endereco real do cliente. Atras de um proxy reverso no proprio Pi (Caddy com o dominio),
+    toda conexao chega de 127.0.0.1 e o proxy diz quem e o cliente no X-Forwarded-For. So vale
+    vindo do loopback, e so o ultimo endereco da lista (o que o proxy viu). "" = invalido."""
+    if not xff or not is_loopback(peer):
+        return peer
+    last = xff.split(",")[-1].strip()
+    if last.startswith("["):
+        last = last[1:].split("]", 1)[0]
+    elif last.count(":") == 1:
+        last = last.split(":", 1)[0]
+    return last if _ip(last) is not None else ""
 
 
 def make_handler(wind, store, kiosk):
@@ -1009,8 +1084,11 @@ def make_handler(wind, store, kiosk):
         st = wind.state({"kiosk": kiosk.on, "dismissed": kiosk.dismissed, "sk_auth": wind.sk_auth})
         return st
 
+    streams = threading.BoundedSemaphore(CFG["max_streams"])
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30  # conexao parada (ou mandando 1 byte de vez em quando) nao segura a thread
 
         def log_message(self, fmt, *args):
             pass
@@ -1024,11 +1102,30 @@ def make_handler(wind, store, kiosk):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
 
+        def _local(self):
+            """A propria janela do kiosk no Pi: loopback e sem cabecalho de proxy (atras do Caddy
+            todo mundo chega de 127.0.0.1, mas com X-Forwarded-For)."""
+            return is_loopback(self.client_address[0]) and not any(
+                self.headers.get(h) is not None for h in PROXY_HEADERS)
+
+        def _gate(self):
+            xff = ",".join(self.headers.get_all("X-Forwarded-For") or [])
+            if not client_allowed(forwarded_client(self.client_address[0], xff)):
+                self._send(403, {"error": "client network not allowed"})
+                return False
+            if not host_allowed(self.headers.get("Host")):
+                self._send(421, {"error": "host not allowed"})
+                return False
+            return True
+
         def do_GET(self):
+            if not self._gate():
+                return
             u = urlparse(self.path)
             q = parse_qs(u.query)
             if u.path in ("/", "/index.html"):
@@ -1050,17 +1147,19 @@ def make_handler(wind, store, kiosk):
             return self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            if not self._gate():
+                return
             u = urlparse(self.path)
             if u.path == "/api/dismiss":
+                # so o X da propria tela do Pi fecha o kiosk. O cabecalho proprio obriga o
+                # navegador a pedir licenca (preflight) antes: um site qualquer nao consegue.
+                if not self._local() or self.headers.get("X-Windscreen") != "1":
+                    return self._send(403, {"error": "local only"})
                 kiosk.dismiss()
                 return self._send(200, {"ok": True})
             if u.path == "/api/where":
                 # so a janela do kiosk, aberta no proprio Pi, informa a posicao
-                # atras de um proxy reverso no Pi (ex.: Caddy com dominio) todo mundo chega de
-                # 127.0.0.1: com cabecalho de proxy nao e o kiosk
-                proxied = any(self.headers.get(h) is not None
-                              for h in ("X-Forwarded-For", "Forwarded", "X-Real-IP"))
-                if proxied or self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                if not self._local():
                     return self._send(403, {"error": "local only"})
                 try:
                     n = min(int(self.headers.get("Content-Length") or 0), 4096)
@@ -1080,18 +1179,31 @@ def make_handler(wind, store, kiosk):
 
         def _stream(self):
             self.close_connection = True
+            # a tela do proprio Pi (kiosk e o meio a meio do anchorscreen) nunca fica sem vaga
+            local = self._local()
+            if not local and not streams.acquire(blocking=False):
+                return self._send(503, {"error": "too many open pages"})
+            try:
+                self._stream_body()
+            finally:
+                if not local:
+                    streams.release()
+
+        def _stream_body(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             last_seq, last_live, last_state = -1, 0.0, 0.0
             try:
                 self.wfile.write(b"retry: 2000\n\n")
                 self._event("state", full_state())
                 last_state = time.time()
-                while True:
+                # cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura
+                # a vaga para sempre (o navegador reconecta sozinho em 2 s, pelo "retry")
+                ends = last_state + STREAM_MAX_S
+                while time.time() < ends:
                     with wind.cond:
                         wind.cond.wait(timeout=1.0)
                     now = time.time()
@@ -1111,6 +1223,31 @@ def make_handler(wind, store, kiosk):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(self, *a, **kw):
+        self.conns = threading.BoundedSemaphore(CFG["max_conns"])
+        super().__init__(*a, **kw)
+
+    def process_request(self, request, client_address):
+        # limite de conexoes simultaneas de fora do Pi (o kiosk e o Caddy ficam fora do limite;
+        # pelo Caddy, quem limita as paginas ao vivo e o WS_MAX_STREAMS)
+        if is_loopback(client_address[0]):
+            return super().process_request(request, client_address)
+        if not self.conns.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.conns.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if not is_loopback(client_address[0]):
+                self.conns.release()
 
     def handle_error(self, request, client_address):
         # navegador que fecha a conexao (aba fechada, celular bloqueado) nao e erro: sem

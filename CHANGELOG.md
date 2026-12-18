@@ -7,6 +7,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
+### Added
+- Network rules like anchorscreen's: `Host` header check (`WS_ALLOWED_HOSTS`, against DNS rebinding) and allowed
+  networks (`WS_ALLOWED_NETS`, checked on the last `X-Forwarded-For` address behind a proxy on the Pi). Behind
+  Caddy with your own domain, add the domain to `WS_ALLOWED_HOSTS`.
+- Limits: socket timeout of 30 s per connection, `WS_MAX_CONNS` (64) connections from outside the Pi and
+  `WS_MAX_STREAMS` (16) live pages; the Pi's own screen is never refused, and each live stream ends after 10 min
+  (the browser reconnects at once), so a suspended phone tab does not hold a slot.
+- Tests for the HTTP layer (`tests/`).
+
+### Security
+- `install.sh` makes `windscreen.env` and `sk-token` readable only by their user (the env may hold `WS_SK_TOKEN`).
+- Removed `Access-Control-Allow-Origin: *`: any website open on a phone in the same network or tailnet could read
+  the boat's position and the daily record positions. The page is same-origin and never needed it.
+- `POST /api/dismiss` only from the Pi itself and with the header `X-Windscreen: 1`; before, any website could close
+  the wind screen with a plain form post.
+
+### Fixed
+- Installing or uninstalling could leave the backlight script stopped (`pkill` without `-u` matched any process
+  naming the script, and the new copy started while the old one still held its lock). The script is now patched in
+  a copy, checked with `bash -n` before replacing, and restarted after the lock is free.
+- The page now reconnects when the live stream closes after an HTTP error, instead of staying on "SEM CONEXÃO".
+
 ## [1.2.1] - 2026-12-18
 
 ### Fixed
@@ -90,7 +114,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/modafocabr/windscreen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/modafocabr/windscreen/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/modafocabr/windscreen/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/modafocabr/windscreen/compare/v1.0.2...v1.1.0
