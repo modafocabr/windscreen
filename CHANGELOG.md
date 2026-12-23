@@ -28,11 +28,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   at most every 10 minutes.
 - Samples stored in the future (written once with a clock running ahead) could block the history until that time
   came, and collide with the real samples then. With a trusted clock (ready file or kernel), samples more than
-  5 minutes ahead are moved, once, to a `samples_future` table (and their future days to `days_future`; today's
-  summary is recounted without them), new samples more than 5 minutes ahead are refused, and the newest sample used
-  as reference ignores them. With `WS_CLOCK_WAIT=0` the newest stored sample is still the reference.
-- Pruning the detailed history needs a trusted clock and a sample from the last day, and is scheduled on the
-  monotonic clock: a clock running far ahead could otherwise delete the whole history.
+  5 minutes ahead are moved to a `samples_future` table (and their future days to `days_future`; today's summary is
+  recounted without them). This is checked at every write with a primary-key lookup, so it also catches a clock
+  that ran ahead and came back while windscreen was running, and a second move never overwrites what was already
+  kept there. New samples more than 5 minutes ahead are refused, and the newest sample used as reference ignores
+  them. With `WS_CLOCK_WAIT=0` the newest stored sample is still the reference.
+- Pruning the detailed history needs a trusted clock and a sample from the last day, deletes at most 2 days from the
+  oldest sample per run, and is scheduled on the monotonic clock: a clock running far ahead could otherwise delete
+  the whole history (the samples it writes would satisfy the "recent sample" check by themselves).
 - A test of the kiosk stream could fail at random (it read the event before the server had marked the stream).
 
 ## [1.4.0] - 2026-12-23

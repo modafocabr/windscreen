@@ -392,7 +392,6 @@ class Store:
         )
         self.db.commit()
         self._backfill_days()
-        self.future_checked = False    # linhas no futuro ja conferidas (uma vez, com o relogio confiavel)
         self.prune_skip_logged = False
 
     def _backfill_days(self):
@@ -481,6 +480,7 @@ class Store:
 
     FLUSH_ROW_BY_ROW_AFTER = 3
     PRUNE_GAP_S = 86400  # prune so se a amostra mais nova tiver menos que isso (relogio adiantado nao apaga)
+    PRUNE_STEP_S = 2 * 86400  # e no maximo 2 dias de historico por rodada
 
     def trusted_now(self):
         """Hora de parede quando ela vem de uma fonte de verdade (arquivo ou kernel); senao None."""
@@ -497,11 +497,14 @@ class Store:
         return self.db.execute("SELECT MAX(ts) FROM samples WHERE ts<=?", (int(now) + FUTURE_S,)).fetchone()[0]
 
     def _move_future(self, now):
-        """Com o relogio confiavel, uma vez: amostras mais de FUTURE_S no futuro foram gravadas com
-        o relogio adiantado. Elas iriam colidir com as de verdade quando a hora chegasse, entao
+        """Com o relogio confiavel, a cada flush (a checagem e uma busca pela chave primaria):
+        amostras mais de FUTURE_S no futuro foram gravadas com o relogio adiantado, inclusive
+        neste mesmo processo, se o relogio adiantou e voltou. Elas iriam colidir com as de verdade quando a hora chegasse, entao
         saem de samples para samples_future (nada e apagado); o dia futuro vai para days_future
         e o dia de hoje e recontado sem elas. Chamar com o lock."""
         lim = int(now) + FUTURE_S
+        if self.db.execute("SELECT 1 FROM samples WHERE ts>? LIMIT 1", (lim,)).fetchone() is None:
+            return
         n, lo, hi = self.db.execute("SELECT COUNT(*), MIN(ts), MAX(ts) FROM samples WHERE ts>?", (lim,)).fetchone()
         if not n:
             return
@@ -512,13 +515,14 @@ class Store:
                    "mean_sum REAL, n INTEGER, secs INTEGER, lat REAL, lon REAL, moved INTEGER)")
         dias = [r[0] for r in db.execute(
             "SELECT DISTINCT date(ts,'unixepoch','localtime') FROM samples WHERE ts>?", (lim,))]
-        db.execute("INSERT OR REPLACE INTO samples_future SELECT ts,mean,gust,angle,n,? FROM samples WHERE ts>?",
+        # IGNORE: uma segunda movida com o mesmo ts nao sobrescreve o que ja foi guardado
+        db.execute("INSERT OR IGNORE INTO samples_future SELECT ts,mean,gust,angle,n,? FROM samples WHERE ts>?",
                    (int(now), lim))
         db.execute("DELETE FROM samples WHERE ts>?", (lim,))
         hoje = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
         for d in dias:
             if d > hoje:
-                db.execute("INSERT OR REPLACE INTO days_future SELECT day,gust,gust_ts,mean_sum,n,secs,lat,lon,? "
+                db.execute("INSERT OR IGNORE INTO days_future SELECT day,gust,gust_ts,mean_sum,n,secs,lat,lon,? "
                            "FROM days WHERE day=?", (int(now), d))
                 db.execute("DELETE FROM days WHERE day=?", (d,))
                 continue
@@ -548,11 +552,10 @@ class Store:
                 self._release_held()
         now = self.trusted_now()
         with self.lock:
-            if now is not None and not self.future_checked:
+            if now is not None:
                 try:
                     self._move_future(now)
                     self.db.commit()
-                    self.future_checked = True
                 except Exception as e:
                     try:
                         self.db.rollback()
@@ -659,17 +662,20 @@ class Store:
                 co = math.cos(math.radians(oa)) * on + math.cos(math.radians(angle)) * n1
                 ma = math.degrees(math.atan2(si, co)) if (si or co) else None
             self.db.execute("UPDATE samples SET mean=?, gust=?, angle=?, n=? WHERE ts=?", (mm, mg, ma, on + n1, ts))
-            self._days_add(day, ts, mm - om, 0, gust, lat, lon)
+            self._days_add(day, ts, mm - om, 0, gust, lat, lon, new=(mm, mg))
             return True
         self._days_add(day, ts, mean, 1, gust, lat, lon)
         return True
 
-    def _days_add(self, day, ts, mean_add, blocks, gust, lat, lon):
+    def _days_add(self, day, ts, mean_add, blocks, gust, lat, lon, new=None):
+        """Soma no resumo do dia. new = (media, rajada) do bloco inteiro, para quando a linha do
+        dia ainda nao existe (um bloco juntado sem resumo do dia entra como um bloco so)."""
         r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
         if r is None:
+            mean, g = new if new else (mean_add, gust)
             self.db.execute(
-                "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,?,?,?,?)",
-                (day, gust, ts, mean_add, max(blocks, 1), max(blocks, 1) * 5, lat, lon),
+                "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,1,5,?,?)",
+                (day, g, ts, mean, lat, lon),
             )
             return
         self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+?, secs=secs+? WHERE day=?",
@@ -697,7 +703,9 @@ class Store:
     def prune(self, days):
         """Apaga o historico detalhado mais velho que `days`. So com o relogio confiavel e com uma
         amostra de menos de PRUNE_GAP_S: um relogio adiantado (ex.: um ano a frente) apagaria tudo.
-        Devolve None quando nao rodou."""
+        Como as amostras gravadas com esse relogio tambem satisfazem a condicao, cada rodada apaga
+        no maximo PRUNE_STEP_S a partir da mais velha (rodando uma vez por dia, ainda alcanca o
+        corte). Devolve None quando nao rodou."""
         if not self.clock_ready():
             return None
         now = time.time()
@@ -710,7 +718,9 @@ class Store:
                              datetime.datetime.fromtimestamp(newest).strftime("%Y-%m-%d %H:%M"))
                 return None
             self.prune_skip_logged = False
-            cur = self.db.execute("DELETE FROM samples WHERE ts<?", (int(now - days * 86400),))
+            oldest = self.db.execute("SELECT MIN(ts) FROM samples").fetchone()[0]
+            cut = min(int(now - days * 86400), oldest + self.PRUNE_STEP_S)
+            cur = self.db.execute("DELETE FROM samples WHERE ts<?", (cut,))
             self.db.commit()
             return cur.rowcount
 

@@ -246,6 +246,78 @@ class StoreClockTest(unittest.TestCase):
         self.store._write_sample = real
         self.assertEqual(self.store.flush(), 60)
 
+    def test_clock_ahead_and_back_in_the_same_process(self):
+        # o relogio confiavel adianta 1 dia, grava, e volta: os blocos falsos saem no flush
+        # seguinte (e nao so no primeiro do processo), e 1 dia depois os reais nao se juntam a eles
+        real_time = ws.time.time
+        now = int(real_time()) // 5 * 5
+        st = ws.Store(os.path.join(self.dir, "a.db"), clock=FakeGate(True, verified=True))
+        try:
+            st.add_sample(now - 5, 3.0, 4.0, 0.0, 5)
+            st.flush()                                   # primeira conferencia: nada no futuro
+            ws.time.time = lambda: real_time() + 86400   # relogio adiantado (e "confiavel")
+            st.add_sample(now + 86400, 20.0, 30.0, 0.0, 5)
+            st.flush()
+            ws.time.time = real_time                     # voltou
+            st.add_sample(now, 3.0, 4.0, 0.0, 5)
+            st.flush()
+            self.assertIsNone(st.db.execute("SELECT 1 FROM samples WHERE ts=?", (now + 86400,)).fetchone())
+            ws.time.time = lambda: real_time() + 86400   # um dia depois, de verdade
+            st.add_sample(now + 86400, 3.0, 4.0, 0.0, 5)
+            st.flush()
+            mean, n = st.db.execute("SELECT mean, n FROM samples WHERE ts=?", (now + 86400,)).fetchone()
+            self.assertEqual((mean, n), (3.0, 5))
+            day = ws.datetime.datetime.fromtimestamp(now + 86400).strftime("%Y-%m-%d")
+            self.assertEqual(st.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()[0], 4.0)
+        finally:
+            ws.time.time = real_time
+            st.db.close()
+
+    def test_second_move_keeps_the_archived_row(self):
+        now = int(time.time()) // 5 * 5
+        st = ws.Store(os.path.join(self.dir, "b.db"), clock=FakeGate(True, verified=True))
+        try:
+            for mean in (20.0, 25.0):
+                st.db.execute("INSERT INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
+                              (now + 86400, mean, 30.0, 0.0, 5))
+                st.db.commit()
+                st.flush()
+            self.assertEqual(st.db.execute("SELECT mean FROM samples_future").fetchall(), [(20.0,)])
+        finally:
+            st.db.close()
+
+    def test_merge_without_day_row_counts_one_block(self):
+        self.gate.ok = True
+        t = 2000000
+        self.store.add_sample(t, 8.0, 9.0, 10.0, 5)
+        self.store.flush()
+        self.store.db.execute("DELETE FROM days")
+        self.store.db.commit()
+        self.store.add_sample(t, 12.0, 14.0, 10.0, 5)
+        self.store.flush()
+        n, msum, secs, gust = self.store.db.execute("SELECT n, mean_sum, secs, gust FROM days").fetchone()
+        self.assertEqual((n, secs, gust), (1, 5, 14.0))
+        self.assertAlmostEqual(msum, 10.0)
+
+    def test_prune_with_clock_far_ahead_takes_at_most_2_days(self):
+        real_time = ws.time.time
+        now = int(real_time()) // 5 * 5
+        st = ws.Store(os.path.join(self.dir, "c.db"), clock=FakeGate(True, verified=True))
+        try:
+            for d in range(9, -1, -1):                   # historico real: 10 dias, um bloco por dia
+                st.add_sample(now - d * 86400, 5.0, 6.0, 0.0, 5)
+            st.flush()
+            self.assertEqual(st.db.execute("SELECT COUNT(*) FROM samples").fetchone()[0], 10)
+            ws.time.time = lambda: real_time() + 730 * 86400   # 2 anos adiantado e "confiavel"
+            st.add_sample(now + 730 * 86400, 5.0, 6.0, 0.0, 5)
+            st.flush()
+            st.prune(365)
+            left = st.db.execute("SELECT COUNT(*) FROM samples WHERE ts<=?", (now,)).fetchone()[0]
+            self.assertGreaterEqual(left, 7)             # no maximo os 2 dias mais velhos por rodada
+        finally:
+            ws.time.time = real_time
+            st.db.close()
+
     def test_offset_comes_from_the_sample_not_the_lock(self):
         wind = ws.Wind(self.store)
         wind.on_wind(1000000.2, 5.0, 0.1, off=-123.0)   # lido antes de esperar o lock
