@@ -911,7 +911,9 @@ class Kiosk:
             "--noerrdialogs",
             "--disable-session-crashed-bubble",
             "--no-first-run",
-            "--disable-features=Translate,TranslateUI",
+            # PersistentHistograms: sem isso o Chromium grava as metricas internas num arquivo
+            # mapeado no perfil (BrowserMetrics/*.pma) o tempo todo, ~300 KB/min no cartao SD
+            "--disable-features=Translate,TranslateUI,PersistentHistograms",
             # nada de baixar componentes nem falar com a Google por conta propria (no 4G do barco
             # o perfil chegou a baixar 140 MB); a pagina e local
             "--disable-component-update",
