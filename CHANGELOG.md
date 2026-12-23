@@ -14,14 +14,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   clock, so it starts with the last time saved by `fake-hwclock` until chrony or a GPS time source corrects it, and
   the first samples landed on old times, replacing (`INSERT OR REPLACE`) samples recorded up to an hour before the
   cut. windscreen now writes history only once the clock can be trusted: when the file in `WS_CLOCK_READY_FILE`
-  exists, or, without it, when the kernel reports the clock as synchronised (`adjtimex`, the same check as
-  `timedatectl`; outside Linux it doesn't wait). Meanwhile the screen works as usual, the 5-second blocks wait in
+  exists, or, without it, when the kernel reports the clock as synchronised (`adjtimex` with the rule of
+  `timedatectl`: maximum error under 16 s; outside Linux, or if `adjtimex` fails, it doesn't wait). A clock set
+  with `date` or Signal K's `set-system-time` never counts as synchronised: use `WS_CLOCK_READY_FILE` or
+  `WS_CLOCK_WAIT=0` (which turns the check off). Meanwhile the screen works as usual, the 5-second blocks wait in
   memory (up to 6 hours) and the chart shows them; when the clock becomes trusted they are written, with their times
-  corrected by the monotonic clock if it stepped meanwhile. A block still open when the clock steps is corrected the
-  same way. The record waits in memory too, and its time follows the step. `WS_CLOCK_WAIT=0` turns the check off.
-- A stored sample is never replaced any more (`INSERT OR IGNORE`; the daily summary only counts a block that was
-  really inserted), and a sample more than 60 s older than the newest stored one is refused, logged at most every
-  10 minutes.
+  corrected by the monotonic clock (`CLOCK_BOOTTIME` on Linux, which also counts suspend) if it stepped meanwhile.
+  A block still open when the clock steps is corrected the same way, and the clock offset is read together with the
+  sample, before waiting for any lock. The record waits in memory too, and its time follows the step.
+- A stored sample is never replaced any more: two blocks with the same time (a service restart inside the same 5 s,
+  or the two pieces of a block cut by a clock step) are merged (counts added, weighted mean, highest gust) and the
+  daily summary still counts one block. A sample more than 60 s older than the newest stored one is refused, logged
+  at most every 10 minutes.
+- Samples stored in the future (written once with a clock running ahead) could block the history until that time
+  came, and collide with the real samples then. With a trusted clock (ready file or kernel), samples more than
+  5 minutes ahead are moved, once, to a `samples_future` table (and their future days to `days_future`; today's
+  summary is recounted without them), new samples more than 5 minutes ahead are refused, and the newest sample used
+  as reference ignores them. With `WS_CLOCK_WAIT=0` the newest stored sample is still the reference.
+- Pruning the detailed history needs a trusted clock and a sample from the last day, and is scheduled on the
+  monotonic clock: a clock running far ahead could otherwise delete the whole history.
 - A test of the kiosk stream could fail at random (it read the event before the server had marked the stream).
 
 ## [1.4.0] - 2026-12-23

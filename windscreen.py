@@ -252,27 +252,47 @@ class WSClient:
 # --------------------------------------------------------------------------------------
 # Relogio confiavel
 # --------------------------------------------------------------------------------------
-STA_UNSYNC = 0x0040  # <sys/timex.h>
-TIME_ERROR = 5       # retorno do adjtimex com o relogio fora de sincronia
+MAXERROR_UNSYNC = 16000000  # us; maxerror >= 16 s = o kernel nao tem o relogio como sincronizado
 JUMP_S = 2.0         # diferenca entre relogio de parede e monotonico maior que isso = o relogio deu salto
+FUTURE_S = 300       # com o relogio confiavel, amostra mais de 5 min no futuro e impossivel
+
+_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None) if sys.platform.startswith("linux") else None
+
+
+def mono():
+    """Relogio monotonico que tambem conta o tempo suspenso (CLOCK_BOOTTIME no Linux): com o
+    CLOCK_MONOTONIC, uma suspensao pareceria um salto do relogio de parede."""
+    if _BOOTTIME is not None:
+        return time.clock_gettime(_BOOTTIME)
+    return time.monotonic()
 
 
 def wall_offset():
     """Relogio de parede menos o monotonico. Constante enquanto o relogio nao da salto (o
     monotonico nunca salta), entao serve para reconhecer e corrigir um salto do relogio."""
-    return time.time() - time.monotonic()
+    m = mono()
+    return time.time() - m
 
 
-def kernel_sync_ok(ret, status):
-    """Resultado do adjtimex: sincronizado = sem erro, sem TIME_ERROR e sem STA_UNSYNC."""
-    return ret >= 0 and ret != TIME_ERROR and not (status & STA_UNSYNC)
+def wall_now():
+    """(hora de parede, offset) lidos juntos, no instante da amostra."""
+    m = mono()
+    t = time.time()
+    return t, t - m
+
+
+def kernel_sync_ok(ret, maxerror):
+    """Resultado do adjtimex, com o criterio do systemd (timedatectl "System clock
+    synchronized"): sem erro e erro maximo abaixo de 16 s. O STA_UNSYNC nao conta: ha quem o
+    deixe ligado so para o kernel nao mexer no RTC."""
+    return ret >= 0 and maxerror < MAXERROR_UNSYNC
 
 
 def kernel_clock_synced():
-    """O kernel considera o relogio sincronizado (chrony/NTP ou quem mais o acerte)? Fora do
-    Linux nao ha como saber: considera pronto. Se o adjtimex nao responder, tambem."""
+    """O kernel considera o relogio sincronizado (chrony/NTP ou quem mais o acerte)? True/False;
+    None = nao ha como saber (fora do Linux, ou o adjtimex falhou): o portao considera pronto."""
     if not sys.platform.startswith("linux"):
-        return True
+        return None
     try:
         import ctypes
         import ctypes.util
@@ -286,22 +306,28 @@ def kernel_clock_synced():
         libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
         tx = Timex()  # modes=0: so le
         ret = libc.adjtimex(ctypes.byref(tx))
-        return kernel_sync_ok(ret, tx.status)
+        if ret < 0:
+            log.warning("relogio: adjtimex falhou (errno %d); gravando sem esperar a sincronizacao",
+                        ctypes.get_errno())
+            return None
+        return kernel_sync_ok(ret, tx.maxerror)
     except Exception as e:
         log.warning("relogio: adjtimex indisponivel (%s); gravando sem esperar a sincronizacao", e)
-        return True
+        return None
 
 
 class ClockGate:
     """Diz se o relogio de parede ja e confiavel para gravar historico. Uma vez pronto, fica
     pronto ate o fim do processo (o relogio acertado nao desacerta porque o GPS ou a internet
-    caiu). Confere no maximo a cada CHECK_S segundos."""
+    caiu). Confere no maximo a cada CHECK_S segundos. verified = a confianca veio de uma fonte
+    de verdade (o arquivo ou o kernel), e nao de WS_CLOCK_WAIT=0 ou de nao haver como saber."""
     CHECK_S = 5.0
 
     def __init__(self, ready_file="", wait=True, check=kernel_clock_synced):
         self.ready_file = ready_file
         self.check = check
         self._ready = not wait
+        self.verified = False
         self._next = 0.0
         if not wait:
             self.source = "WS_CLOCK_WAIT=0"
@@ -317,10 +343,16 @@ class ClockGate:
         if now < self._next:
             return False
         self._next = now + self.CHECK_S
-        ok = os.path.exists(self.ready_file) if self.ready_file else self.check()
+        if self.ready_file:
+            ok = verified = os.path.exists(self.ready_file)
+        else:
+            r = self.check()
+            ok, verified = r is not False, r is True
         if ok:
+            self.verified = verified
             self._ready = True
-            log.info("relogio confiavel (%s): gravando o historico", self.source)
+            log.info("relogio confiavel (%s%s): gravando o historico", self.source,
+                     "" if verified else ", sem como conferir")
         return ok
 
 
@@ -342,8 +374,8 @@ class Store:
         self.held_full_logged = False
         self.wait_logged = 0.0
         self.offset = wall_offset      # trocavel nos testes
-        self.refused = 0
-        self.refused_log_t = None
+        self.refused = {}              # motivo -> recusadas desde o ultimo log
+        self.refused_log_t = {}
         self.jump_logged = None
         self.flush_fails = 0           # gravacoes em lote que falharam seguidas
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -360,8 +392,8 @@ class Store:
         )
         self.db.commit()
         self._backfill_days()
-        # amostra mais nova gravada: referencia para recusar amostra com hora para tras
-        self.max_ts = self.db.execute("SELECT MAX(ts) FROM samples").fetchone()[0]
+        self.future_checked = False    # linhas no futuro ja conferidas (uma vez, com o relogio confiavel)
+        self.prune_skip_logged = False
 
     def _backfill_days(self):
         with self.lock:
@@ -448,6 +480,63 @@ class Store:
                             self.clock.source, len(self.held))
 
     FLUSH_ROW_BY_ROW_AFTER = 3
+    PRUNE_GAP_S = 86400  # prune so se a amostra mais nova tiver menos que isso (relogio adiantado nao apaga)
+
+    def trusted_now(self):
+        """Hora de parede quando ela vem de uma fonte de verdade (arquivo ou kernel); senao None."""
+        c = self.clock
+        if c is None or not getattr(c, "verified", False) or not c.ready():
+            return None
+        return time.time()
+
+    def _reference(self, now):
+        """Amostra mais nova gravada: referencia para recusar hora para tras. Com o relogio
+        confiavel, linha mais de FUTURE_S no futuro nao conta (foi gravada com o relogio adiantado)."""
+        if now is None:
+            return self.db.execute("SELECT MAX(ts) FROM samples").fetchone()[0]
+        return self.db.execute("SELECT MAX(ts) FROM samples WHERE ts<=?", (int(now) + FUTURE_S,)).fetchone()[0]
+
+    def _move_future(self, now):
+        """Com o relogio confiavel, uma vez: amostras mais de FUTURE_S no futuro foram gravadas com
+        o relogio adiantado. Elas iriam colidir com as de verdade quando a hora chegasse, entao
+        saem de samples para samples_future (nada e apagado); o dia futuro vai para days_future
+        e o dia de hoje e recontado sem elas. Chamar com o lock."""
+        lim = int(now) + FUTURE_S
+        n, lo, hi = self.db.execute("SELECT COUNT(*), MIN(ts), MAX(ts) FROM samples WHERE ts>?", (lim,)).fetchone()
+        if not n:
+            return
+        db = self.db
+        db.execute("CREATE TABLE IF NOT EXISTS samples_future(ts INTEGER PRIMARY KEY, mean REAL, gust REAL, "
+                   "angle REAL, n INTEGER, moved INTEGER)")
+        db.execute("CREATE TABLE IF NOT EXISTS days_future(day TEXT PRIMARY KEY, gust REAL, gust_ts INTEGER, "
+                   "mean_sum REAL, n INTEGER, secs INTEGER, lat REAL, lon REAL, moved INTEGER)")
+        dias = [r[0] for r in db.execute(
+            "SELECT DISTINCT date(ts,'unixepoch','localtime') FROM samples WHERE ts>?", (lim,))]
+        db.execute("INSERT OR REPLACE INTO samples_future SELECT ts,mean,gust,angle,n,? FROM samples WHERE ts>?",
+                   (int(now), lim))
+        db.execute("DELETE FROM samples WHERE ts>?", (lim,))
+        hoje = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        for d in dias:
+            if d > hoje:
+                db.execute("INSERT OR REPLACE INTO days_future SELECT day,gust,gust_ts,mean_sum,n,secs,lat,lon,? "
+                           "FROM days WHERE day=?", (int(now), d))
+                db.execute("DELETE FROM days WHERE day=?", (d,))
+                continue
+            c, msum = db.execute("SELECT COUNT(*), SUM(mean) FROM samples WHERE date(ts,'unixepoch','localtime')=?",
+                                 (d,)).fetchone()
+            if not c:
+                db.execute("DELETE FROM days WHERE day=?", (d,))
+                continue
+            db.execute("UPDATE days SET n=?, mean_sum=?, secs=? WHERE day=?", (c, msum, c * 5, d))
+            r = db.execute("SELECT gust_ts FROM days WHERE day=?", (d,)).fetchone()
+            if r and r[0] is not None and r[0] > lim:  # a maior rajada do dia era uma das movidas
+                g, gts = db.execute("SELECT gust, ts FROM samples WHERE date(ts,'unixepoch','localtime')=? "
+                                    "ORDER BY gust DESC LIMIT 1", (d,)).fetchone()
+                db.execute("UPDATE days SET gust=?, gust_ts=?, lat=NULL, lon=NULL WHERE day=?", (g, gts, d))
+        fmt = datetime.datetime.fromtimestamp
+        log.warning("%d amostra(s) no futuro (%s a %s), gravadas com o relogio adiantado: movidas para "
+                    "samples_future, fora do historico", n, fmt(lo).strftime("%Y-%m-%d %H:%M"),
+                    fmt(hi).strftime("%Y-%m-%d %H:%M"))
 
     def flush(self):
         """Grava as amostras pendentes numa transacao so. Se falhar, elas voltam para a fila.
@@ -457,19 +546,31 @@ class Store:
         if self.held and self.clock_ready():
             with self.plock:
                 self._release_held()
+        now = self.trusted_now()
         with self.lock:
+            if now is not None and not self.future_checked:
+                try:
+                    self._move_future(now)
+                    self.db.commit()
+                    self.future_checked = True
+                except Exception as e:
+                    try:
+                        self.db.rollback()
+                    except sqlite3.Error:
+                        pass
+                    log.warning("falha ao separar as amostras no futuro (tento de novo): %s", e)
             with self.plock:
                 batch, self.pending = self.pending, []
             if not batch:
                 return 0
-            ref = self.max_ts
             try:
+                ref = self._reference(now)
                 if self.flush_fails >= self.FLUSH_ROW_BY_ROW_AFTER:
-                    written, ref = self._write_row_by_row(batch, ref)
+                    written = self._write_row_by_row(batch, ref, now)
                 else:
                     written = 0
                     for row in batch:
-                        w, ref = self._write_checked(row, ref)
+                        w, ref = self._write_checked(row, ref, now)
                         written += w
                 self.db.commit()
             except Exception:
@@ -482,37 +583,46 @@ class Store:
                     # no maximo um dia na memoria (17280 blocos), se o disco ficar sem gravar
                     self.pending = (batch + self.pending)[-17280:]
                 raise
-            self.max_ts = ref  # so depois do commit: um lote desfeito nao mexe na referencia
             self.flush_fails = 0
             return written
 
-    def _write_checked(self, row, ref):
+    def _write_checked(self, row, ref, now=None):
         """Grava uma linha, menos a que tem hora mais antiga que a ultima gravada (ref) menos
-        MARGIN_S: relogio que voltou para tras nao escreve no passado. Devolve (gravadas, ref)."""
+        MARGIN_S (relogio que voltou para tras nao escreve no passado) e, com o relogio
+        confiavel (now), a que esta mais de FUTURE_S no futuro. Devolve (gravadas, ref)."""
         ts = row[0]
-        if ref is not None and ts < ref - self.MARGIN_S:
-            self._refuse(ts, ref)
+        if now is not None and ts > now + FUTURE_S:
+            self._refuse("futuro", ts, now)
             return 0, ref
-        inserted = self._write_sample(*row)
-        return (0 if inserted is False else 1), (ts if ref is None else max(ref, ts))
+        if ref is not None and ts < ref - self.MARGIN_S:
+            self._refuse("passado", ts, ref)
+            return 0, ref
+        self._write_sample(*row)
+        return 1, (ts if ref is None else max(ref, ts))
 
-    def _refuse(self, ts, ref):
-        self.refused += 1
+    def _refuse(self, why, ts, ref):
+        self.refused[why] = self.refused.get(why, 0) + 1
         now = time.monotonic()
-        if self.refused_log_t is None or now - self.refused_log_t >= self.REFUSE_LOG_S:
+        last = self.refused_log_t.get(why)
+        if last is None or now - last >= self.REFUSE_LOG_S:
             fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
-            log.warning("%d amostra(s) recusada(s): hora (%s) anterior a da ultima gravada (%s). O relogio "
-                        "voltou para tras? Nada gravado e substituido; proximo aviso em ate %d min",
-                        self.refused, fmt(ts), fmt(ref), self.REFUSE_LOG_S // 60)
-            self.refused = 0
-            self.refused_log_t = now
+            if why == "futuro":
+                log.warning("%d amostra(s) recusada(s): hora (%s) mais de %d min a frente do relogio confiavel "
+                            "(%s); proximo aviso em ate %d min", self.refused[why], fmt(ts), FUTURE_S // 60,
+                            fmt(ref), self.REFUSE_LOG_S // 60)
+            else:
+                log.warning("%d amostra(s) recusada(s): hora (%s) anterior a da ultima gravada (%s). O relogio "
+                            "voltou para tras? Nada gravado e substituido; proximo aviso em ate %d min",
+                            self.refused[why], fmt(ts), fmt(ref), self.REFUSE_LOG_S // 60)
+            self.refused[why] = 0
+            self.refused_log_t[why] = now
 
-    def _write_row_by_row(self, batch, ref):
+    def _write_row_by_row(self, batch, ref, now=None):
         ok, written, bad, err = 0, 0, [], None
         for row in batch:
             self.db.execute("SAVEPOINT amostra")
             try:
-                w, ref = self._write_checked(row, ref)
+                w, ref = self._write_checked(row, ref, now)
                 self.db.execute("RELEASE amostra")
                 ok += 1
                 written += w
@@ -525,32 +635,47 @@ class Store:
             raise err  # nenhuma passou: e o disco, nao a linha (o lote volta para a fila)
         for row in bad:
             log.warning("amostra descartada (falha ao gravar mesmo sozinha): ts=%s: %s", row[0], err)
-        return written, ref
+        return written
 
     def _write_sample(self, ts, mean, gust, angle, n, lat, lon):
-        """Insere o bloco e soma no resumo do dia. Um bloco ja gravado com o mesmo ts nunca e
-        substituido (so acontece reiniciando o servico dentro dos mesmos 5 s, ou com o relogio
-        errado): devolve False e o resumo do dia fica como esta."""
+        """Insere o bloco e soma no resumo do dia. Se ja existe um bloco com o mesmo ts (reiniciar
+        o servico dentro dos mesmos 5 s, ou dois pedacos do mesmo bloco depois de corrigir um
+        salto do relogio), os dois sao juntados: n somado, media ponderada, maior rajada. Nada
+        gravado e substituido, e o resumo do dia continua contando um bloco."""
         day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
         cur = self.db.execute(
             "INSERT OR IGNORE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
             (ts, mean, gust, angle, n),
         )
         if cur.rowcount == 0:
-            return False
+            om, og, oa, on = self.db.execute("SELECT mean, gust, angle, n FROM samples WHERE ts=?", (ts,)).fetchone()
+            on, n1 = on or 1, n or 1
+            mm = round((om * on + mean * n1) / float(on + n1), 3)
+            mg = max(og, gust)
+            if oa is None or angle is None:
+                ma = angle if oa is None else oa
+            else:
+                si = math.sin(math.radians(oa)) * on + math.sin(math.radians(angle)) * n1
+                co = math.cos(math.radians(oa)) * on + math.cos(math.radians(angle)) * n1
+                ma = math.degrees(math.atan2(si, co)) if (si or co) else None
+            self.db.execute("UPDATE samples SET mean=?, gust=?, angle=?, n=? WHERE ts=?", (mm, mg, ma, on + n1, ts))
+            self._days_add(day, ts, mm - om, 0, gust, lat, lon)
+            return True
+        self._days_add(day, ts, mean, 1, gust, lat, lon)
+        return True
+
+    def _days_add(self, day, ts, mean_add, blocks, gust, lat, lon):
         r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
         if r is None:
             self.db.execute(
-                "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,1,5,?,?)",
-                (day, gust, ts, mean, lat, lon),
+                "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,?,?,?,?)",
+                (day, gust, ts, mean_add, max(blocks, 1), max(blocks, 1) * 5, lat, lon),
             )
-        else:
-            self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+1, secs=secs+5 WHERE day=?", (mean, day))
-            if gust > r[0]:
-                self.db.execute(
-                    "UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day)
-                )
-        return True
+            return
+        self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+?, secs=secs+? WHERE day=?",
+                        (mean_add, blocks, blocks * 5, day))
+        if gust > r[0]:
+            self.db.execute("UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day))
 
     def drop_held(self):
         """Ao encerrar com o relogio ainda nao confiavel: a espera nao vai para o banco."""
@@ -570,10 +695,24 @@ class Store:
         return [p[:5] for p in rows if p[0] >= t0]
 
     def prune(self, days):
-        cut = int(time.time() - days * 86400)
+        """Apaga o historico detalhado mais velho que `days`. So com o relogio confiavel e com uma
+        amostra de menos de PRUNE_GAP_S: um relogio adiantado (ex.: um ano a frente) apagaria tudo.
+        Devolve None quando nao rodou."""
+        if not self.clock_ready():
+            return None
+        now = time.time()
         with self.lock:
-            self.db.execute("DELETE FROM samples WHERE ts<?", (cut,))
+            newest = self.db.execute("SELECT MAX(ts) FROM samples WHERE ts<=?", (int(now) + FUTURE_S,)).fetchone()[0]
+            if newest is None or now - newest > self.PRUNE_GAP_S:
+                if newest is not None and not self.prune_skip_logged:
+                    self.prune_skip_logged = True
+                    log.info("prune adiado: a amostra mais nova e de %s, mais de 1 dia antes do relogio",
+                             datetime.datetime.fromtimestamp(newest).strftime("%Y-%m-%d %H:%M"))
+                return None
+            self.prune_skip_logged = False
+            cur = self.db.execute("DELETE FROM samples WHERE ts<?", (int(now - days * 86400),))
             self.db.commit()
+            return cur.rowcount
 
     def history(self, seconds, maxpts=360):
         now = time.time()
@@ -671,6 +810,7 @@ class Wind:
         self.bucket = None
         self.bkt = None
         self.bucket_off = None
+        self.last_off = None
         self.session = None
         self.today = None
         self.record = store.get("record", {"v": 0.0, "ts": None, "lat": None, "lon": None, "peak": 0.0})
@@ -682,8 +822,13 @@ class Wind:
         self.recent = collections.deque(maxlen=64)  # horarios das ultimas amostras
 
     # ---- entrada de dados
-    def on_wind(self, t, speed_ms=None, angle_rad=None):
+    def on_wind(self, t, speed_ms=None, angle_rad=None, off=None):
+        """off = relogio de parede menos o monotonico lido junto com t (wall_now()), antes de
+        esperar o lock: e com ele que o bloco e o recorde sabem com que relogio foram carimbados."""
+        if off is None:
+            off = wall_offset()
         with self.lock:
+            self.last_off = off
             if angle_rad is not None:
                 self.angle = norm180(math.degrees(angle_rad))
             if speed_ms is None:
@@ -748,7 +893,7 @@ class Wind:
         if self.bucket != b:
             self._flush_bucket()
             self.bucket = b
-            self.bucket_off = t - time.monotonic()  # com que relogio este bloco foi carimbado
+            self.bucket_off = self.last_off  # com que relogio este bloco foi carimbado
             self.bkt = [0.0, 0, -1.0, 0.0, 0.0]
         k = self.bkt
         k[0] += v
@@ -807,7 +952,7 @@ class Wind:
             eligible = climbing or (prev_ts is not None and prev_ts < s["start"])
             lat, lon = self.pos if self.pos else (None, None)
             self.record.update({"v": g3, "ts": t, "lat": lat, "lon": lon})
-            self.record_off = t - time.monotonic()
+            self.record_off = self.last_off
             self.record_dirty = True
             if eligible and (not climbing or g3 - self.record.get("_announced", 0) > 0.5):
                 self.record["_announced"] = g3
@@ -972,7 +1117,8 @@ def signalk_reader(wind, stop):
                         if too_old(upd.get("timestamp")):
                             continue  # valor em cache, nao e vento de agora
                         # usa o relogio local: o timestamp do NASA nao tem hora propria
-                        wind.on_wind(time.time(), sp, an)
+                        t, off = wall_now()
+                        wind.on_wind(t, sp, an, off=off)
         except Exception as e:
             if " 401 " in str(e):
                 wind.sk_auth = "invalid"
@@ -1618,7 +1764,7 @@ def main():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log.info("windscreen %s: tela de vento em http://%s:%s/", __version__, CFG["http_bind"], CFG["http_port"])
 
-    last_prune = 0
+    next_prune = 0.0  # monotonico: um salto do relogio nao adianta nem atrasa o prune
     last_flush = time.monotonic()
     try:
         while not stop.is_set():
@@ -1630,12 +1776,14 @@ def main():
                     store.flush()  # fora do wind.lock: a leitura do vento nao espera o disco
                 except Exception as e:
                     log.warning("falha gravando amostras (tento de novo em %.0f s): %s", CFG["flush_s"], e)
-            if time.time() - last_prune > 86400:
+            if time.monotonic() >= next_prune:
+                done = None
                 try:
-                    store.prune(CFG["retention_days"])
+                    done = store.prune(CFG["retention_days"])
                 except Exception as e:
                     log.warning("prune: %s", e)
-                last_prune = time.time()
+                # rodou: de novo em 1 dia; adiado (relogio ainda nao confiavel) ou falhou: em 1 h
+                next_prune = time.monotonic() + (86400 if done is not None else 3600)
             stop.wait(1.0)
     finally:
         # gravar primeiro (o systemd espera pouco no SIGTERM) e cada passo por conta propria:
