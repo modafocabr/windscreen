@@ -46,6 +46,9 @@ class FakeKiosk:
     def report_where(self, d):
         self.where = d
 
+    def stream_seen(self):
+        self.seen = getattr(self, "seen", 0) + 1
+
 
 class GateUnitTest(unittest.TestCase):
     def setUp(self):
@@ -157,6 +160,26 @@ class HttpTest(unittest.TestCase):
         finally:
             for c in socks:
                 c.close()
+
+    def test_only_the_local_kiosk_stream_counts(self):
+        c, r = self.open_stream({"X-Forwarded-For": "100.112.1.2"})
+        self.assertEqual(r.status, 200)
+        r.fp.readline()
+        c.close()
+        self.assertEqual(getattr(self.kiosk, "seen", 0), 0)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/stream?kiosk=1", headers={"X-Forwarded-For": "100.112.1.2"})
+        r = c.getresponse()
+        r.fp.readline()
+        c.close()
+        self.assertEqual(getattr(self.kiosk, "seen", 0), 0)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", "/api/stream?kiosk=1")
+        r = c.getresponse()
+        for _ in range(4):
+            r.fp.readline()
+        c.close()
+        self.assertGreaterEqual(self.kiosk.seen, 1)
 
 
 if __name__ == "__main__":

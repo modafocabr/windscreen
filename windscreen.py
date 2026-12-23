@@ -58,6 +58,7 @@ CFG = {
     # WS_SK_TOKEN tem prioridade; senao le o arquivo (padrao ~/windscreen/sk-token).
     "sk_token": env("WS_SK_TOKEN", ""),
     "sk_token_file": env("WS_SK_TOKEN_FILE", os.path.join(BASE, "sk-token")),
+    "http_bind": env("WS_HTTP_BIND", "0.0.0.0"),  # 127.0.0.1 = so o Pi (ex.: atras do Caddy)
     "http_port": env("WS_HTTP_PORT", 8099),
     # Quem pode abrir a pagina: nomes aceitos no Host (IP e localhost sempre) e redes de origem.
     # Atras do Caddy no proprio Pi, a rede vale para o endereco do X-Forwarded-For.
@@ -91,13 +92,14 @@ CFG = {
     "off_after_s": 30.0,     # sem sinal por 30 s = instrumentos desligados
     "session_gap_s": 120.0,  # buraco maior que isso comeca sessao nova
     "idle_s": 30.0,          # sem nada do SignalK por isso: manda ping (e reconecta se nao responder)
+    "flush_s": 60.0,         # grava as amostras no SQLite a cada 60 s (e ao encerrar)
     "retention_days": env("WS_RETENTION_DAYS", 365),  # historico detalhado (blocos de 5 s)
     # o resumo diario (maior rajada de cada dia, com hora e posicao) nunca e apagado
 }
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 log = logging.getLogger("windscreen")
 
@@ -246,7 +248,9 @@ class WSClient:
 # --------------------------------------------------------------------------------------
 class Store:
     def __init__(self, path):
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()   # banco
+        self.plock = threading.Lock()  # fila de amostras ainda nao gravadas (nunca espera o disco)
+        self.pending = []
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
@@ -290,26 +294,57 @@ class Store:
             self.db.commit()
 
     def add_sample(self, ts, mean, gust, angle, n, pos=None):
-        day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        """Guarda o bloco de 5 s na memoria; flush() grava tudo de uma vez (a cada 60 s e ao
+        encerrar). Assim a leitura do vento nunca espera o cartao SD e o SD recebe uma
+        transacao por minuto em vez de doze."""
         lat, lon = pos if pos else (None, None)
+        with self.plock:
+            self.pending.append((ts, mean, gust, angle, n, lat, lon))
+
+    def flush(self):
+        """Grava as amostras pendentes numa transacao so. Se falhar, elas voltam para a fila."""
         with self.lock:
+            with self.plock:
+                batch, self.pending = self.pending, []
+            if not batch:
+                return 0
+            try:
+                for ts, mean, gust, angle, n, lat, lon in batch:
+                    self._write_sample(ts, mean, gust, angle, n, lat, lon)
+                self.db.commit()
+            except Exception:
+                try:
+                    self.db.rollback()
+                except sqlite3.Error:
+                    pass
+                with self.plock:
+                    # no maximo um dia na memoria (17280 blocos), se o disco ficar sem gravar
+                    self.pending = (batch + self.pending)[-17280:]
+                raise
+            return len(batch)
+
+    def _write_sample(self, ts, mean, gust, angle, n, lat, lon):
+        day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+        self.db.execute(
+            "INSERT OR REPLACE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
+            (ts, mean, gust, angle, n),
+        )
+        r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
+        if r is None:
             self.db.execute(
-                "INSERT OR REPLACE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
-                (ts, mean, gust, angle, n),
+                "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,1,5,?,?)",
+                (day, gust, ts, mean, lat, lon),
             )
-            r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
-            if r is None:
+        else:
+            self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+1, secs=secs+5 WHERE day=?", (mean, day))
+            if gust > r[0]:
                 self.db.execute(
-                    "INSERT INTO days(day,gust,gust_ts,mean_sum,n,secs,lat,lon) VALUES(?,?,?,?,1,5,?,?)",
-                    (day, gust, ts, mean, lat, lon),
+                    "UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day)
                 )
-            else:
-                self.db.execute("UPDATE days SET mean_sum=mean_sum+?, n=n+1, secs=secs+5 WHERE day=?", (mean, day))
-                if gust > r[0]:
-                    self.db.execute(
-                        "UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day)
-                    )
-            self.db.commit()
+
+    def _pending_since(self, t0):
+        with self.plock:
+            return [p[:5] for p in self.pending if p[0] >= t0]
 
     def prune(self, days):
         cut = int(time.time() - days * 86400)
@@ -322,10 +357,11 @@ class Store:
         step = max(5, int(math.ceil(seconds / float(maxpts) / 5.0)) * 5)
         t0 = int((now - seconds) // step * step)
         nb = int(math.ceil((now - t0) / float(step)))
-        with self.lock:
+        with self.lock:  # banco e fila lidos juntos: flush() troca os dois segurando este lock
             rows = self.db.execute(
                 "SELECT ts,mean,gust,angle,n FROM samples WHERE ts>=? ORDER BY ts", (t0,)
             ).fetchall()
+            rows += self._pending_since(t0)
         acc = [None] * nb
         for ts, mean, gust, angle, n in rows:
             i = int((ts - t0) // step)
@@ -358,9 +394,16 @@ class Store:
             r = self.db.execute(
                 "SELECT gust, ts FROM samples WHERE ts>=? ORDER BY gust DESC LIMIT 1", (int(day_start),)
             ).fetchone()
+            for p in self._pending_since(int(day_start)):
+                if r is None or p[2] > r[0]:
+                    r = (p[2], p[0])
         return (r[0], r[1]) if r else (0.0, None)
 
     def top_days(self, limit=30):
+        try:
+            self.flush()  # o hall da fama inclui o ultimo minuto
+        except Exception as e:
+            log.warning("falha gravando amostras: %s", e)
         with self.lock:
             rows = self.db.execute(
                 "SELECT day, gust, gust_ts, mean_sum, n, secs, lat, lon FROM days ORDER BY gust DESC LIMIT ?",
@@ -728,6 +771,11 @@ class Kiosk:
         self.misplaced_since = None
         self.last_where_check = 0
         self.where_fixes = []    # reaberturas por janela fora do lugar (pra nao entrar em loop)
+        self.stream_t = 0.0      # ultima vez que a pagina do kiosk estava recebendo o fluxo ao vivo
+        self.stream_fixes = []   # reaberturas por pagina sem fluxo (pra nao entrar em loop)
+        self.mon_out = None      # ultima saida do xrandr --listmonitors (compartilhada)
+        self.mon_t = 0.0
+        self.mon_probe = 0.0     # ultima sondagem completa das saidas
         self.lock = threading.Lock()
         self._flag(False)
 
@@ -754,12 +802,28 @@ class Kiosk:
                 pass
         self.last_wake = time.time()
 
+    def _monitors(self, env_):
+        """Saida do `xrandr --listmonitors`, guardada por 2,5 s: as checagens de layout, de janela
+        e do touch usam a mesma. Com --current o xrandr le a configuracao que o X ja tem; sem ele o
+        Xorg sonda todos os conectores e propriedades a cada chamada. Uma sondagem completa por
+        minuto continua, por garantia, para o X perceber uma TV ligada mesmo sem aviso do kernel."""
+        now = time.monotonic()
+        if self.mon_out is not None and now - self.mon_t < 2.5:
+            return self.mon_out
+        args = ["xrandr", "--current", "--listmonitors"]
+        if now - self.mon_probe >= 60:
+            args = ["xrandr", "--listmonitors"]
+            self.mon_probe = now
+        self.mon_out = subprocess.run(args, env=env_, capture_output=True, text=True, timeout=5).stdout
+        self.mon_t = now
+        return self.mon_out
+
     def _geometry(self, env_, strict=False):
         """Posicao/tamanho da DSI: le do xrandr, porque o layout das telas pode mudar."""
         if CFG["geometry"]:
             return [s.strip() for s in CFG["geometry"].split(",")]
         try:
-            out = subprocess.run(["xrandr", "--listmonitors"], env=env_, capture_output=True, text=True, timeout=5).stdout
+            out = self._monitors(env_)
             for line in out.splitlines():
                 if CFG["monitor"] in line:
                     # ex: " 1: +DSI-1 800/212x480/127+1920+0  DSI-1"
@@ -795,7 +859,7 @@ class Kiosk:
         self.last_touch_check = now
         e = self._xenv()
         try:
-            mons = subprocess.run(["xrandr", "--listmonitors"], env=e, capture_output=True, text=True, timeout=5).stdout
+            mons = self._monitors(e)
             out_name = None
             for line in mons.splitlines()[1:]:
                 parts = line.split()
@@ -845,11 +909,13 @@ class Kiosk:
             "--window-size={},{}".format(w, h),
             "--user-data-dir=" + CFG["browser_profile"],
             "--noerrdialogs",
-            "--disable-infobars",
             "--disable-session-crashed-bubble",
             "--no-first-run",
-            "--disable-translate",
             "--disable-features=Translate,TranslateUI",
+            # nada de baixar componentes nem falar com a Google por conta propria (no 4G do barco
+            # o perfil chegou a baixar 140 MB); a pagina e local
+            "--disable-component-update",
+            "--disable-background-networking",
             "--check-for-update-interval=31536000",
             "--password-store=basic",
             "--overscroll-history-navigation=0",
@@ -883,6 +949,26 @@ class Kiosk:
         with self.lock:
             self.where = d
             self.where_t = time.time()
+
+    def stream_seen(self):
+        """A pagina do kiosk esta recebendo o fluxo ao vivo (chamado pelo SSE a cada evento)."""
+        self.stream_t = time.time()
+
+    def _check_stream(self, now):
+        """A pagina do kiosk pode ficar parada em "SEM CONEXAO" com o servidor funcionando (visto
+        no Chromium do Bookworm: o EventSource parou sem nenhuma conexao aberta). Ela mesma tenta
+        reconectar e recarregar; se mesmo assim passar 2 min sem fluxo, reabre o Chromium.
+        No maximo 3 vezes em 30 min."""
+        self.stream_fixes = [t for t in self.stream_fixes if now - t < 1800]
+        if len(self.stream_fixes) >= 3 or now - max(self.last_launch, self.stream_t) < 120:
+            return False
+        self.stream_fixes.append(now)
+        log.warning("a pagina do kiosk esta ha 2 min sem receber o vento ao vivo: reabrindo o Chromium%s",
+                    " (3a vez em 30 min: pausando essa checagem)" if len(self.stream_fixes) >= 3 else "")
+        self._kill()
+        self._wake_x()
+        self._launch()
+        return True
 
     @staticmethod
     def _placed_ok(w, g):
@@ -996,6 +1082,9 @@ class Kiosk:
                                 self._launch()
                         else:
                             self.misplaced_since = None
+                dead = self.proc is None or self.proc.poll() is not None
+                if not dead:
+                    self._check_stream(now)
                 dead = self.proc is None or self.proc.poll() is not None
                 if dead and CFG["kiosk"] and now - self.last_launch > 15:
                     self._launch()  # caiu ou X ainda nao estava pronto: tenta de novo
@@ -1143,7 +1232,7 @@ def make_handler(wind, store, kiosk):
             if u.path == "/api/top":
                 return self._send(200, {"record": full_state()["record"], "days": store.top_days(30)})
             if u.path == "/api/stream":
-                return self._stream()
+                return self._stream("kiosk" in q)
             return self._send(404, {"error": "not found"})
 
         def do_POST(self):
@@ -1177,19 +1266,19 @@ def make_handler(wind, store, kiosk):
             self.wfile.write(payload.encode())
             self.wfile.flush()
 
-        def _stream(self):
+        def _stream(self, kiosk_page=False):
             self.close_connection = True
             # a tela do proprio Pi (kiosk e o meio a meio do anchorscreen) nunca fica sem vaga
             local = self._local()
             if not local and not streams.acquire(blocking=False):
                 return self._send(503, {"error": "too many open pages"})
             try:
-                self._stream_body()
+                self._stream_body(local and kiosk_page)
             finally:
                 if not local:
                     streams.release()
 
-        def _stream_body(self):
+        def _stream_body(self, kiosk_page=False):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -1200,6 +1289,8 @@ def make_handler(wind, store, kiosk):
                 self.wfile.write(b"retry: 2000\n\n")
                 self._event("state", full_state())
                 last_state = time.time()
+                if kiosk_page:
+                    kiosk.stream_seen()
                 # cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura
                 # a vaga para sempre (o navegador reconecta sozinho em 2 s, pelo "retry")
                 ends = last_state + STREAM_MAX_S
@@ -1214,6 +1305,8 @@ def make_handler(wind, store, kiosk):
                     if now - last_state >= 1.0:
                         self._event("state", full_state())
                         last_state = now
+                        if kiosk_page:
+                            kiosk.stream_seen()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
@@ -1273,27 +1366,39 @@ def main():
     signal.signal(signal.SIGINT, bye)
 
     threading.Thread(target=signalk_reader, args=(wind, stop), daemon=True).start()
-    httpd = Server(("0.0.0.0", CFG["http_port"]), make_handler(wind, store, kiosk))
+    httpd = Server((CFG["http_bind"], CFG["http_port"]), make_handler(wind, store, kiosk))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    log.info("windscreen %s: tela de vento em http://0.0.0.0:%s/", __version__, CFG["http_port"])
+    log.info("windscreen %s: tela de vento em http://%s:%s/", __version__, CFG["http_bind"], CFG["http_port"])
 
     last_prune = 0
-    while not stop.is_set():
+    last_flush = time.monotonic()
+    try:
+        while not stop.is_set():
+            wind.tick()
+            kiosk.tick()
+            if time.monotonic() - last_flush >= CFG["flush_s"]:
+                last_flush = time.monotonic()
+                try:
+                    store.flush()  # fora do wind.lock: a leitura do vento nao espera o disco
+                except Exception as e:
+                    log.warning("falha gravando amostras (tento de novo em %.0f s): %s", CFG["flush_s"], e)
+            if time.time() - last_prune > 86400:
+                try:
+                    store.prune(CFG["retention_days"])
+                except Exception as e:
+                    log.warning("prune: %s", e)
+                last_prune = time.time()
+            stop.wait(1.0)
+    finally:
+        kiosk.shutdown()
+        with wind.lock:
+            wind._flush_bucket()
         wind.tick()
-        kiosk.tick()
-        if time.time() - last_prune > 86400:
-            try:
-                store.prune(CFG["retention_days"])
-            except Exception as e:
-                log.warning("prune: %s", e)
-            last_prune = time.time()
-        stop.wait(1.0)
-
-    kiosk.shutdown()
-    with wind.lock:
-        wind._flush_bucket()
-    wind.tick()
-    httpd.shutdown()
+        try:
+            store.flush()
+        except Exception as e:
+            log.warning("falha gravando amostras ao encerrar: %s", e)
+        httpd.shutdown()
     log.info("encerrado")
 
 

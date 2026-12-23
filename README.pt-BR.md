@@ -34,7 +34,7 @@ Feito a bordo do veleiro *Sailing Utopia* (Skysail 39), com um NASA Clipper Tact
 - **Kiosk que acompanha o instrumento**: chegou dado → o Chromium abre em tela cheia no monitor certo (achado pelo `xrandr`) e o X fica acordado; parou por ~30 s → fecha e volta o apagar normal da tela. O botão **×** (só no próprio kiosk) fecha a tela até os instrumentos serem desligados e ligados de novo.
 - **Avisos de "sem sinal" e "sem conexão"**: quando o instrumento para de mandar, ou a página perde o `windscreen.py`, a tela avisa em vez de congelar no último valor.
 - Também na rede: `http://<pi>:8099/` no celular ou tablet. **Layout responsivo único**: o mesmo código se ajusta a DSI, TV, tablet e celular, deitado ou em pé (em pé os blocos empilham na largura toda).
-- **Armazenamento**: blocos de 5 s em SQLite (1 ano por padrão) + **resumo diário permanente**, então os recordes nunca se perdem.
+- **Armazenamento**: blocos de 5 s em SQLite (1 ano por padrão) + **resumo diário permanente**, então os recordes nunca se perdem. Os blocos são gravados uma vez por minuto numa transação só (e ao encerrar), para poupar o cartão SD.
 - **Sem dependências**: só a biblioteca padrão do Python 3.7+ e um HTML único. Funciona offline no mar.
 
 Idioma da interface: **português (pt-BR)** por enquanto. PRs de i18n são bem-vindos.
@@ -135,7 +135,7 @@ Edite `~/windscreen/windscreen.env` e depois rode `sudo systemctl restart windsc
 | `WS_TOUCH` | `ft5x06` | touch preso nesse monitor (reaplicado quando o layout muda); vazio = não mexe no touch |
 | `WS_NO_DPMS` | `1` | desliga protetor de tela/DPMS do X, pra ele nunca apagar o painel; o apagar fica só com o backlight |
 | `WS_KIOSK` | `1` | `0` = não abre navegador, só serve a página |
-| `WS_HTTP_PORT` | `8099` | |
+| `WS_HTTP_BIND` / `WS_HTTP_PORT` | `0.0.0.0` / `8099` | página e API; `127.0.0.1` = só o Pi (ex.: atrás do Caddy no Pi) |
 | `WS_ALLOWED_HOSTS` | `openplotter,openplotter.local` | nomes aceitos no cabeçalho `Host` (IPs e `localhost` sempre são); ponha aqui o seu domínio. Protege contra DNS rebinding |
 | `WS_ALLOWED_NETS` | LANs privadas, Tailscale `100.64.0.0/10`, loopback | quem pode abrir a página; atrás do Caddy no Pi, vale o último endereço do `X-Forwarded-For`. `127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` = só o Pi e o Tailscale |
 | `WS_MAX_CONNS` | `64` | conexões simultâneas de fora do Pi |

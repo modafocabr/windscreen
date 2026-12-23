@@ -70,10 +70,16 @@
     display: flex; align-items: center; padding: 0 calc(10 * var(--u)) 0 calc(14 * var(--u)); gap: calc(10 * var(--u));
     border-bottom: 1px solid var(--line);
   }
-  .dot { width: calc(9 * var(--u)); height: calc(9 * var(--u)); border-radius: 50%; background: var(--text-3); flex: none; }
-  .dot.on { background: var(--stbd); box-shadow: 0 0 0 0 rgba(47,179,80,.6); animation: pulse 1.6s infinite; }
-  [data-theme="night"] .dot.on { box-shadow: none; animation: none; }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(47,179,80,.55);} 70% { box-shadow: 0 0 0 calc(7 * var(--u)) rgba(47,179,80,0);} 100% { box-shadow: 0 0 0 0 rgba(47,179,80,0);} }
+  .dot { position: relative; width: calc(9 * var(--u)); height: calc(9 * var(--u)); border-radius: 50%; background: var(--text-3); flex: none; }
+  .dot.on { background: var(--stbd); }
+  /* anel que pulsa: so transform e opacity (o compositor anima sem repintar a pagina).
+     4,5u de raio + 7u de anel = escala 2,56; mesma cor do ponto, entao pode ficar por cima */
+  .dot.on::after {
+    content: ""; position: absolute; inset: 0; border-radius: 50%; background: rgb(47,179,80);
+    opacity: 0; animation: pulse 1.6s infinite;
+  }
+  [data-theme="night"] .dot.on::after { content: none; animation: none; }
+  @keyframes pulse { 0% { transform: scale(1); opacity: .55; } 70% { transform: scale(2.56); opacity: 0; } 100% { transform: scale(1); opacity: 0; } }
   .brand { font-size: calc(13 * var(--u)); letter-spacing: .14em; font-weight: 700; color: var(--text); }
   .badge {
     font-size: calc(10.5 * var(--u)); letter-spacing: .08em; font-weight: 700; color: var(--text-2);
@@ -328,6 +334,18 @@
   const dmy = (t) => { const d = new Date(t * 1000); return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear(); };
   const dur = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + "h" + pad(m) : m + " min"; };
   const kn = (v) => fmt1(v) + "<small>nós</small>";
+  /* so escreve no DOM quando o valor muda: cada escrita custa estilo, layout e a arvore de
+     acessibilidade do Chromium, e o estado chega a cada 1 s quase sempre igual */
+  const shown = new Map();
+  const setHTML = (id, v) => { if (shown.get(id) !== v) { shown.set(id, v); $(id).innerHTML = v; } };
+  const setText = (id, v) => { if (shown.get(id) !== "t" + v) { shown.set(id, "t" + v); $(id).textContent = v; } };
+  const setAttr = (e, k, v) => { if (e.getAttribute(k) !== String(v)) e.setAttribute(k, v); };
+  const tfetch = (url, opts, ms) => {
+    // o prazo vale ate o fim do corpo (o .json() tambem); abortar depois de pronto nao faz nada
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), ms || 8000);
+    return fetch(url, Object.assign({ cache: "no-store", signal: ac.signal }, opts || {}));
+  };
   const store = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (e) { return d; } },
                   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
@@ -350,7 +368,7 @@
     return H > W ? Math.min(W / 430, H / 960) : Math.min(W / 800, H / 480);
   };
   function fit() {
-    requestAnimationFrame(() => { try { drawChart(); drawSparks(); } catch (e) {} });
+    requestAnimationFrame(() => { try { drawChart(); drawSparks(); placeTrend(); } catch (e) {} });
   }
   addEventListener("resize", fit); fit();
 
@@ -379,15 +397,22 @@
     const want = night ? "night" : "day";
     if (document.documentElement.dataset.theme !== want) {
       document.documentElement.dataset.theme = want;
+      cssCache.clear();
       buildDial(); drawChart(); drawSparks();
     }
-    $("themeBtn").innerHTML = themeMode === "auto" ? "A" : themeMode === "day" ? SUN : MOON;
+    setHTML("themeBtn", themeMode === "auto" ? "A" : themeMode === "day" ? SUN : MOON);
   }
   $("themeBtn").onclick = () => {
     themeMode = themeMode === "auto" ? "day" : themeMode === "day" ? "night" : "auto";
     store.set("ws-theme", themeMode); applyTheme();
   };
-  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  // cores do tema: getComputedStyle so na primeira vez de cada cor (o cache zera ao trocar o tema)
+  const cssCache = new Map();
+  const css = (name) => {
+    let v = cssCache.get(name);
+    if (v === undefined) { v = getComputedStyle(document.documentElement).getPropertyValue(name).trim(); cssCache.set(name, v); }
+    return v;
+  };
 
   /* ---------------- dial ---------------- */
   const dial = $("dial");
@@ -452,7 +477,7 @@
   function renderAngle(force) {
     if (!needle) return;
     const a = live.a;
-    if (a == null) { angTxt.textContent = "--°"; sideTxt.textContent = ""; return; }
+    if (a == null) { setAttrText(angTxt, "--°"); setAttrText(sideTxt, ""); return; }
     // alvo continuo (sem dar a volta por 360 quando passa de 180 pra -180)
     let d = a - needleTarget;
     d = ((d % 360) + 540) % 360 - 180;
@@ -460,26 +485,30 @@
     if (force) { needleRot = needleTarget; needle.setAttribute("transform", "rotate(" + needleRot.toFixed(1) + " " + C + " " + C + ")"); }
     const port = a < -0.5, stbd = a > 0.5;
     const col = port ? css("--port") : stbd ? css("--stbd") : css("--text");
-    needleHead.setAttribute("fill", col);
-    angTxt.textContent = Math.round(Math.abs(a)) + "°";
-    sideTxt.textContent = port ? "BOMBORDO" : stbd ? "BORESTE" : "PROA";
-    sideTxt.setAttribute("fill", port || stbd ? col : css("--text-2"));
+    setAttr(needleHead, "fill", col);
+    setAttrText(angTxt, Math.round(Math.abs(a)) + "°");
+    setAttrText(sideTxt, port ? "BOMBORDO" : stbd ? "BORESTE" : "PROA");
+    setAttr(sideTxt, "fill", port || stbd ? col : css("--text-2"));
   }
+  function setAttrText(e, v) { if (e.textContent !== v) e.textContent = v; }
   function renderSwing() {
     if (!swingPath) return;
     const s = st && st.swing;
-    if (!s) { swingPath.setAttribute("d", ""); return; }
+    if (!s) { setAttr(swingPath, "d", ""); return; }
     let a0 = s.min, a1 = s.max;
     if (a1 < a0) a1 += 360;
     if (a1 - a0 < 2) { a0 -= 1; a1 += 1; }
-    swingPath.setAttribute("d", arc(a0, a1, R - 22 - 26));
+    setAttr(swingPath, "d", arc(a0, a1, R - 22 - 26));
   }
 
   /* ---------------- bft ---------------- */
   const bar = $("bftBar");
   for (let i = 1; i <= 12; i++) bar.appendChild(document.createElement("i"));
+  let bftShown = null;
   function renderBft(v, g) {
     const b = v == null ? -1 : bft(v), bg = g == null ? -1 : bft(g);
+    if (bftShown === b + "/" + bg) return;
+    bftShown = b + "/" + bg;
     $("bftN").innerHTML = "<small>F</small>" + (b < 0 ? "-" : b);
     $("bftName").textContent = b < 0 ? "—" : BFT_NAME[b];
     [...bar.children].forEach((e, i) => {
@@ -489,34 +518,64 @@
     });
   }
 
-  /* ---------------- loop de animacao do numero ---------------- */
-  let lastTextUpdate = 0;
+  /* ---------------- loop de animacao do numero e da agulha ----------------
+     So roda enquanto a agulha ou o numero estao indo para o valor novo, a no maximo ~30 quadros
+     por segundo; quando chegam, para. O proximo dado ao vivo (ou o estado) religa. Antes ele
+     ficava a 60 quadros por segundo o tempo todo, mesmo com a tela parada. */
+  const FRAME_MS = 33;
+  let loopOn = false, nextFrame = 0, lastTextUpdate = 0, speedShown = null;
+  function converged() {
+    const sOk = live.s == null || (dispSpeed != null && Math.abs(live.s - dispSpeed) < 0.02);
+    return sOk && (!needle || Math.abs(needleTarget - needleRot) <= 0.05);
+  }
+  function kick() {
+    if (loopOn) return;
+    if (converged()) { updateSpeed(); return; }
+    loopOn = true; lastFrame = performance.now(); nextFrame = 0;
+    requestAnimationFrame(frame);
+  }
   function frame(now) {
+    if (now < nextFrame - 8) { setTimeout(() => requestAnimationFrame(frame), nextFrame - now); return; }
+    nextFrame = now + FRAME_MS;
     const dt = Math.min(1, (now - lastFrame) / 1000); lastFrame = now;
     if (live.s != null) {
       dispSpeed = dispSpeed == null ? live.s : dispSpeed + (live.s - dispSpeed) * (1 - Math.exp(-dt / 0.45));
+      if (Math.abs(live.s - dispSpeed) < 0.02) dispSpeed = live.s;
     }
-    if (needle && Math.abs(needleTarget - needleRot) > 0.05) {
-      needleRot += (needleTarget - needleRot) * (1 - Math.exp(-dt / 0.18));
+    if (needle && needleRot !== needleTarget) {
+      if (Math.abs(needleTarget - needleRot) > 0.05) needleRot += (needleTarget - needleRot) * (1 - Math.exp(-dt / 0.18));
+      else needleRot = needleTarget;
       needle.setAttribute("transform", "rotate(" + needleRot.toFixed(2) + " " + C + " " + C + ")");
     }
-    if (now - lastTextUpdate > 220) {
-      lastTextUpdate = now;
-      const v = dispSpeed;
-      if (v == null) $("speed").innerHTML = "--";
-      else { const [i, d] = v.toFixed(1).split("."); $("speed").innerHTML = i + '<span class="dec">.' + d + "</span>"; }
-      $("trend").style.left = ($("speed").offsetWidth + 10 * U()) + "px";
-      renderBft(v, st && st.gust10);
-    }
-    requestAnimationFrame(frame);
+    const done = converged();
+    if (done || now - lastTextUpdate > 220) { lastTextUpdate = now; updateSpeed(); }
+    if (done) { loopOn = false; return; }
+    setTimeout(() => requestAnimationFrame(frame), Math.max(0, nextFrame - performance.now()));
   }
-  requestAnimationFrame(frame);
+  // numero grande, Beaufort e posicao do "tendencia": so quando o texto muda
+  function updateSpeed() {
+    const v = live.s == null ? null : dispSpeed;
+    const txt = v == null ? "--" : v.toFixed(1);
+    if (txt !== speedShown) {
+      speedShown = txt;
+      if (v == null) $("speed").innerHTML = "--";
+      else { const [i, d] = txt.split("."); $("speed").innerHTML = i + '<span class="dec">.' + d + "</span>"; }
+      placeTrend();
+    }
+    renderBft(v, st && st.gust10);
+  }
+  let trendLeft = null;
+  function placeTrend() {
+    const l = ($("speed").offsetWidth + 10 * U()) + "px";
+    if (l !== trendLeft) { trendLeft = l; $("trend").style.left = l; }
+  }
 
   /* ---------------- relogio / sessao ---------------- */
   function tickClock() {
     const d = new Date();
-    $("clock").textContent = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    setText("clock", pad(d.getHours()) + ":" + pad(d.getMinutes()));
     applyTheme();
+    drawChart();  // o ponto "agora" anda: redesenha a cada 5 s (antes era a cada 1 s)
   }
   setInterval(tickClock, 5000);
 
@@ -528,41 +587,41 @@
     if (st.pos) lastPos = st.pos;
     // fundeado? (SOG do GPS)
     const anchored = st.sog != null && st.sog < 0.6;
-    $("mode").textContent = anchored ? "fundeado · aparente ≈ real" : "aparente";
+    setText("mode", anchored ? "fundeado · aparente ≈ real" : "aparente");
     // sessao
-    $("sess").innerHTML = s ? "Sessão <b>" + dur(st.now - s.start) + "</b> · desde " + hhmm(s.start) : "aguardando vento…";
+    setHTML("sess", s ? "Sessão <b>" + dur(st.now - s.start) + "</b> · desde " + hhmm(s.start) : "aguardando vento…");
     // tiles
-    $("vG10").innerHTML = st.gust10 == null ? "--" : kn(st.gust10);
-    $("vM10").innerHTML = st.mean10 == null ? "--" : kn(st.mean10);
-    $("vM2").innerHTML = st.mean2 == null ? "--<small>nós</small>" : kn(st.mean2);
+    setHTML("vG10", st.gust10 == null ? "--" : kn(st.gust10));
+    setHTML("vM10", st.mean10 == null ? "--" : kn(st.mean10));
+    setHTML("vM2", st.mean2 == null ? "--<small>nós</small>" : kn(st.mean2));
     const trend = (st.mean2 != null && st.mean10 != null) ? st.mean2 - st.mean10 : null;
-    $("trend").textContent = trend == null ? "" : Math.abs(trend) < 0.8 ? "→ estável" : trend > 0 ? "↗ aumentando" : "↘ diminuindo";
-    $("sM2").textContent = trend == null ? "vento sustentado" : (trend >= 0 ? "+" : "") + trend.toFixed(1) + " vs média 10 min";
+    setText("trend", trend == null ? "" : Math.abs(trend) < 0.8 ? "→ estável" : trend > 0 ? "↗ aumentando" : "↘ diminuindo");
+    setText("sM2", trend == null ? "vento sustentado" : (trend >= 0 ? "+" : "") + trend.toFixed(1) + " vs média 10 min");
     if (s && s.max > 0) {
-      $("vSess").innerHTML = kn(s.max);
-      $("sSess").textContent = hhmm(s.max_ts) + " · pico " + fmt1(s.peak);
-    } else { $("vSess").innerHTML = "--"; $("sSess").textContent = "—"; }
+      setHTML("vSess", kn(s.max));
+      setText("sSess", hhmm(s.max_ts) + " · pico " + fmt1(s.peak));
+    } else { setHTML("vSess", "--"); setText("sSess", "—"); }
     if (r.v > 0) {
-      $("vRec").innerHTML = kn(r.v);
-      $("sRec").textContent = dmy(r.ts);
-    } else { $("vRec").innerHTML = "--"; $("sRec").textContent = "ainda sem registro"; }
+      setHTML("vRec", kn(r.v));
+      setText("sRec", dmy(r.ts));
+    } else { setHTML("vRec", "--"); setText("sRec", "ainda sem registro"); }
     if (st.swing) {
       let w = st.swing.max - st.swing.min; if (w < 0) w += 360;
-      $("vSwing").innerHTML = Math.round(w) + "<small>°</small>";
-      $("sSwing").textContent = "de " + Math.round(Math.abs(st.swing.min)) + (st.swing.min < 0 ? "° BB" : "° BE") + " a " + Math.round(Math.abs(st.swing.max)) + (st.swing.max < 0 ? "° BB" : "° BE");
-    } else { $("vSwing").innerHTML = "--<small>°</small>"; $("sSwing").textContent = "variação de direção"; }
+      setHTML("vSwing", Math.round(w) + "<small>°</small>");
+      setText("sSwing", "de " + Math.round(Math.abs(st.swing.min)) + (st.swing.min < 0 ? "° BB" : "° BE") + " a " + Math.round(Math.abs(st.swing.max)) + (st.swing.max < 0 ? "° BB" : "° BE"));
+    } else { setHTML("vSwing", "--<small>°</small>"); setText("sSwing", "variação de direção"); }
     renderSwing();
     // sem sinal
     const stale = !st.active;
     $("nosig").classList.toggle("show", stale);
     if (st.sk_auth) {
-      $("nosigH").textContent = "O SIGNAL K PEDE LOGIN";
-      $("nosigT").textContent = st.sk_auth === "invalid"
+      setText("nosigH", "O SIGNAL K PEDE LOGIN");
+      setText("nosigT", st.sk_auth === "invalid"
         ? "o token do windscreen foi recusado (inválido ou expirado) · gere outro, veja o README"
-        : "\"Allow Readonly Access\" está desligado · configure um token, veja o README";
+        : "\"Allow Readonly Access\" está desligado · configure um token, veja o README");
     } else {
-      $("nosigH").textContent = "SEM SINAL DO ANEMÔMETRO";
-      $("nosigT").textContent = st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados";
+      setText("nosigH", "SEM SINAL DO ANEMÔMETRO");
+      setText("nosigT", st.last_t ? "último dado às " + hhmm(st.last_t) + " · verifique se os instrumentos estão ligados" : "verifique se os instrumentos estão ligados");
     }
     // eventos (novo recorde)
     for (const e of st.events || []) {
@@ -571,7 +630,11 @@
         if (e.type === "record" && st.now - e.ts < 60) celebrate(e.v);
       }
     }
-    sessMax = s ? s.max : null;
+    // o grafico so redesenha quando muda o que ele mostra do estado (linha do maximo, ponto "agora")
+    const newMax = s ? s.max : null, chartKey = newMax + "/" + !!st.active;
+    sessMax = newMax;
+    if (chartKey !== chartStateKey) { chartStateKey = chartKey; drawChart(); }
+    updateSpeed();  // Beaufort da rajada pode mudar com o numero parado
     // enquanto o banner esta na tela, acompanha o recorde subindo
     if (bannerShowing && r.v > 0 && $("bannerV")) $("bannerV").textContent = r.v.toFixed(1);
   }
@@ -602,14 +665,31 @@
   const SPAN = { "15m": 900, "1h": 3600, "6h": 21600, "24h": 86400 };
   const TICK = { "15m": 300, "1h": 900, "6h": 3600, "24h": 14400 };
 
+  /* Historico: o grafico grande e os dois mini graficos (sempre 15 min). Com a janela de 15 min
+     os tres usam a mesma busca. Cada janela atualiza num ritmo que combina com o tamanho do
+     bloco dela (15 min: 5 s; 1 h: 10 s; 6 h: 30 s; 24 h: 60 s); os mini graficos, a cada 10 s. */
+  const REFRESH = { "15m": 5000, "1h": 10000, "6h": 30000, "24h": 60000 };
+  let histAt = 0, h15At = 0, histSeq = 0, chartStateKey = null;
+  const getHist = async (r) => { const d = await (await tfetch("/api/history?range=" + r)).json(); d.range = r; return d; };
   async function loadHist() {
+    const my = ++histSeq, r = range;
+    histAt = Date.now();
     try {
-      const r = await fetch("/api/history?range=" + range, { cache: "no-store" });
-      hist = await r.json(); hist.range = range; drawChart();
+      const d = await getHist(r);
+      if (my !== histSeq) return;  // trocou de janela no meio: vale a busca mais nova
+      hist = d; drawChart();
+      if (r === "15m") { h15 = d; h15At = histAt; drawSparks(); }
     } catch (e) {}
   }
-  setInterval(() => loadHist(), 10000);
-  setInterval(() => { if (range === "15m") loadHist(); }, 5000);
+  async function loadH15() {
+    h15At = Date.now();
+    try { h15 = await getHist("15m"); drawSparks(); } catch (e) {}
+  }
+  setInterval(() => {
+    const now = Date.now();
+    if (now - histAt >= (REFRESH[range] || 10000) - 250) loadHist();
+    if (range !== "15m" && now - h15At >= 10000 - 250) loadH15();
+  }, 1000);
 
   function niceMax(v) {
     const steps = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 100];
@@ -732,15 +812,10 @@
   const endHover = () => { clearTimeout(hoverTimer); hoverTimer = setTimeout(() => { hover = null; drawChart(); }, 2500); };
   cv.addEventListener("pointerup", endHover);
   cv.addEventListener("pointerleave", endHover);
-  setInterval(drawChart, 1000);
   addEventListener("resize", drawChart);
 
   /* ---------------- mini graficos (15 min) ---------------- */
   let h15 = null;
-  async function loadH15() {
-    try { h15 = await (await fetch("/api/history?range=15m", { cache: "no-store" })).json(); drawSparks(); } catch (e) {}
-  }
-  setInterval(loadH15, 10000);
   function spark(id, vals, opts) {
     const c = $(id), W = c.clientWidth, H = c.clientHeight; if (!W) return;
     const px = window.devicePixelRatio || 1, u = U();
@@ -792,7 +867,7 @@
   async function openHall() {
     $("hall").classList.add("show");
     try {
-      const d = await (await fetch("/api/top", { cache: "no-store" })).json();
+      const d = await (await tfetch("/api/top")).json();
       const r = d.record || {};
       $("hRecV").innerHTML = (r.v > 0 ? r.v.toFixed(1) : "--") + "<small>nós</small>";
       let info = "";
@@ -826,52 +901,71 @@
      So na tela do kiosk (aberta em localhost). No celular o X fecharia a tela da DSI. */
   if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname)) $("closeBtn").style.display = "none";
   $("closeBtn").onclick = async () => {
-    try { await fetch("/api/dismiss", { method: "POST", headers: { "X-Windscreen": "1" } }); } catch (e) {}
+    try { await tfetch("/api/dismiss", { method: "POST", headers: { "X-Windscreen": "1" } }, 5000); } catch (e) {}
     try { window.close(); } catch (e) {}
   };
 
-  /* ---------------- dados ao vivo (SSE) ---------------- */
-  // O servidor manda "state" a cada 1 s. Sem nada por 5 s o windscreen.py caiu ou a rede
-  // sumiu: avisa em vez de deixar o ultimo numero congelado na tela.
-  let lastStateAt = Date.now();
+  /* ---------------- dados ao vivo (SSE) ----------------
+     O servidor manda "state" a cada 1 s. Sem nada por 5 s o windscreen.py caiu ou a rede sumiu:
+     avisa em vez de deixar o ultimo numero congelado na tela.
+     Vigia: o EventSource pode ficar parado sem nunca chegar a CLOSED (visto no kiosk: 6 h em
+     "SEM CONEXAO" com o servidor funcionando e nenhuma conexao aberta). Sem "state" por 10 s,
+     fecha e abre outro, seja qual for o readyState, com espera crescente (10 s ate 30 s). Na
+     janela do kiosk, 60 s sem "state" e o servidor respondendo: recarrega a pagina inteira. */
+  const KIOSK = new URLSearchParams(location.search).has("kiosk");
+  let lastStateAt = Date.now(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = 0;
   setInterval(() => {
-    if (Date.now() - lastStateAt < 5000) return;
+    const now = Date.now(), quiet = now - lastStateAt;
+    if (quiet < 5000) return;
     $("dot").classList.remove("on");
     $("nosig").classList.add("show");
-    $("nosigH").textContent = "SEM CONEXÃO";
-    $("nosigT").textContent = "o windscreen não está respondendo · tentando de novo…";
+    setText("nosigH", "SEM CONEXÃO");
+    setText("nosigT", "o windscreen não está respondendo · tentando de novo…");
+    if (quiet >= 10000 && now - esOpenedAt >= esRetry) {
+      esRetry = Math.min(esRetry + 5000, 30000);
+      connect();
+    }
+    if (KIOSK && quiet >= 60000 && now - reloadTried >= 60000) {
+      reloadTried = now;
+      // so recarrega se o servidor responde: com ele fora, a pagina de erro do Chromium nao
+      // teria mais este vigia e a tela ficaria parada de vez
+      tfetch("/api/state", {}, 5000).then((r) => { if (r.ok) location.reload(); }).catch(() => {});
+    }
   }, 1000);
   function connect() {
-    const es = new EventSource("/api/stream");
-    es.addEventListener("live", (e) => {
+    if (es) { try { es.close(); } catch (e) {} }
+    const me = es = new EventSource(KIOSK ? "/api/stream?kiosk=1" : "/api/stream");
+    esOpenedAt = Date.now();
+    me.addEventListener("live", (e) => {
       const d = JSON.parse(e.data);
-      live = d; renderAngle();
+      live = d; renderAngle(); kick();
     });
-    es.addEventListener("state", (e) => {
-      lastStateAt = Date.now();
+    me.addEventListener("state", (e) => {
+      lastStateAt = Date.now(); esRetry = 10000;
       st = JSON.parse(e.data);
-      if (st.speed != null && live.s == null) live = { s: st.speed, a: st.angle, t: st.last_t };
+      if (st.speed != null && live.s == null) { live = { s: st.speed, a: st.angle, t: st.last_t }; renderAngle(); }
       renderState();
+      kick();
     });
-    es.onerror = () => {
+    me.onerror = () => {
       $("dot").classList.remove("on");
       // erro HTTP (503, servico reiniciando) fecha o EventSource de vez: reabre sozinho
-      if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+      if (me === es && me.readyState === EventSource.CLOSED) setTimeout(() => { if (me === es) connect(); }, 3000);
     };
   }
 
   /* A janela do kiosk (aberta pelo windscreen.py com ?kiosk=1) informa onde esta. Se um hotplug
      da TV jogar a janela pra outra tela, o windscreen.py percebe e reabre na DSI. */
-  if (new URLSearchParams(location.search).has("kiosk")) {
+  if (KIOSK) {
     const where = () => {
       try {
-        fetch("/api/where", {
+        tfetch("/api/where", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             x: window.screenX, y: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
             sw: screen.width, sh: screen.height, dpr: window.devicePixelRatio || 1,
           }),
-        }).catch(() => {});
+        }, 5000).catch(() => {});
       } catch (e) {}
     };
     setInterval(where, 2000); addEventListener("resize", where); where();
@@ -881,7 +975,7 @@
   tickClock();
   connect();
   loadHist();
-  loadH15();
+  if (range !== "15m") loadH15();
 })();
 </script>
 </body>
