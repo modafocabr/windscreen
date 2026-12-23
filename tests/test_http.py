@@ -2,6 +2,7 @@ import http.client
 import os
 import sys
 import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -178,8 +179,12 @@ class HttpTest(unittest.TestCase):
         r = c.getresponse()
         for _ in range(4):
             r.fp.readline()
+        # o servidor avisa o kiosk logo depois de escrever o evento: espera um pouco por ele
+        ends = time.time() + 2
+        while not getattr(self.kiosk, "seen", 0) and time.time() < ends:
+            time.sleep(0.02)
         c.close()
-        self.assertGreaterEqual(self.kiosk.seen, 1)
+        self.assertGreaterEqual(getattr(self.kiosk, "seen", 0), 1)
 
 
 if __name__ == "__main__":
