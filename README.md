@@ -34,7 +34,7 @@ Built aboard S/V *Sailing Utopia* (Skysail 39) with a NASA Clipper Tactical Wind
 - **Instrument-aware kiosk**: data starts → Chromium opens full-screen on the chosen monitor (found via `xrandr`) and X is kept awake; data stops for ~30 s → browser closes and normal screen blanking resumes. The **×** button (only on the kiosk itself) closes it until the instruments are switched off and on again.
 - **"No signal" and "no connection" overlays**: when the instrument stops sending, or when the page loses `windscreen.py`, the screen says so instead of freezing on the last value.
 - Also served on the LAN: open `http://<pi>:8099/` on a phone or tablet. **One responsive layout**: the same page adapts to the DSI, a TV, tablets and phones, landscape or portrait (portrait stacks the blocks full width).
-- **Storage**: 5-second buckets in SQLite (1 year by default) plus a **permanent per-day summary**, so the records are never lost.
+- **Storage**: 5-second buckets in SQLite (1 year by default) plus a **permanent per-day summary**, so the records are never lost. Buckets are written once a minute in a single transaction (and on shutdown), to spare the SD card.
 - **No dependencies**: Python 3.7+ standard library only, and a single self-contained HTML file. Works offline at sea.
 
 UI language: **Portuguese (pt-BR)** for now. PRs for i18n are welcome.
@@ -135,7 +135,7 @@ Edit `~/windscreen/windscreen.env`, then `sudo systemctl restart windscreen`:
 | `WS_TOUCH` | `ft5x06` | touchscreen pinned to that monitor (re-applied on layout changes); empty = leave touch alone |
 | `WS_NO_DPMS` | `1` | turn off X screensaver/DPMS so X never blanks the panel; blanking is left to the backlight |
 | `WS_KIOSK` | `1` | `0` = don't open a browser, only serve the page |
-| `WS_HTTP_PORT` | `8099` | |
+| `WS_HTTP_BIND` / `WS_HTTP_PORT` | `0.0.0.0` / `8099` | page and API; `127.0.0.1` = only the Pi (for example behind Caddy on the Pi) |
 | `WS_ALLOWED_HOSTS` | `openplotter,openplotter.local` | names accepted in the `Host` header (IPs and `localhost` always are); add your own domain here. Protects against DNS rebinding |
 | `WS_ALLOWED_NETS` | private LANs, Tailscale `100.64.0.0/10`, loopback | who may open the page; behind Caddy on the Pi, checked on the last `X-Forwarded-For` address. `127.0.0.0/8,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48` = only the Pi and Tailscale |
 | `WS_MAX_CONNS` | `64` | simultaneous connections from outside the Pi |
