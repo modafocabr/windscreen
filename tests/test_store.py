@@ -68,6 +68,43 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.count(), 1)
 
 
+    def test_bad_row_does_not_block_the_rest(self):
+        now = int(time.time()) // 5 * 5
+        for i in range(3):
+            self.store.add_sample(now - 15 + i * 5, 8.0, 9.0, 10.0, 5)
+        bad_ts = now - 10
+        real = self.store._write_sample
+
+        def picky(ts, *a):
+            if ts == bad_ts:
+                raise sqlite3.IntegrityError("linha ruim")
+            return real(ts, *a)
+
+        self.store._write_sample = picky
+        for _ in range(ws.Store.FLUSH_ROW_BY_ROW_AFTER):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.store.flush()
+        self.assertEqual(self.count(), 0)
+        self.assertEqual(self.store.flush(), 2)        # linha a linha: so a ruim fica de fora
+        self.assertEqual(self.count(), 2)
+        self.assertEqual(self.store.pending, [])
+        self.assertEqual(self.store.flush_fails, 0)
+
+    def test_row_by_row_keeps_everything_when_the_disk_fails(self):
+        now = int(time.time()) // 5 * 5
+        self.store.add_sample(now - 5, 8.0, 9.0, 10.0, 5)
+        self.store.add_sample(now, 8.0, 9.0, 10.0, 5)
+        self.store.flush_fails = ws.Store.FLUSH_ROW_BY_ROW_AFTER
+
+        def boom(*a):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        self.store._write_sample = boom
+        with self.assertRaises(sqlite3.OperationalError):
+            self.store.flush()
+        self.assertEqual(len(self.store.pending), 2)
+
+
 class MonitorsTest(unittest.TestCase):
     def test_listmonitors_is_cached_and_uses_current(self):
         calls = []
@@ -107,9 +144,9 @@ class StreamWatchTest(unittest.TestCase):
             k._wake_x = lambda: None
             k._launch = lambda: opened.append(1)
             now = 10000.0
-            k.last_launch = now - 60
+            k.launch_mono = now - 60
             self.assertFalse(k._check_stream(now))       # recem aberto
-            k.last_launch = now - 600
+            k.launch_mono = now - 600
             k.stream_t = now - 30
             self.assertFalse(k._check_stream(now))       # fluxo chegando
             k.stream_t = now - 200
@@ -118,6 +155,26 @@ class StreamWatchTest(unittest.TestCase):
             self.assertEqual(len(opened), 3)             # pausa depois da 3a
             self.assertTrue(k._check_stream(now + 1900))  # 30 min depois volta a valer
         finally:
+            ws.CFG.clear()
+            ws.CFG.update(saved)
+
+    def test_wall_clock_jump_does_not_reopen(self):
+        saved = dict(ws.CFG)
+        ws.CFG["flag"] = os.path.join(tempfile.mkdtemp(), "flag")
+        real_time = ws.time.time
+        try:
+            k = ws.Kiosk(wind=None)
+            opened = []
+            k._kill = lambda: None
+            k._wake_x = lambda: None
+            k._launch = lambda: opened.append(1)
+            k.launch_mono = ws.time.monotonic() - 300
+            k.stream_seen()                              # fluxo chegando agora
+            ws.time.time = lambda: real_time() + 600     # chrony adianta o relogio 10 min
+            self.assertFalse(k._check_stream())
+            self.assertEqual(opened, [])
+        finally:
+            ws.time.time = real_time
             ws.CFG.clear()
             ws.CFG.update(saved)
 

@@ -251,6 +251,7 @@ class Store:
         self.lock = threading.Lock()   # banco
         self.plock = threading.Lock()  # fila de amostras ainda nao gravadas (nunca espera o disco)
         self.pending = []
+        self.flush_fails = 0           # gravacoes em lote que falharam seguidas
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
@@ -301,18 +302,28 @@ class Store:
         with self.plock:
             self.pending.append((ts, mean, gust, angle, n, lat, lon))
 
+    FLUSH_ROW_BY_ROW_AFTER = 3
+
     def flush(self):
-        """Grava as amostras pendentes numa transacao so. Se falhar, elas voltam para a fila."""
+        """Grava as amostras pendentes numa transacao so. Se falhar, elas voltam para a fila.
+        Depois de 3 falhas seguidas grava linha a linha: uma linha que sempre falha nao pode
+        travar as outras. Ela e descartada (com log); se todas falham, o problema e o disco e
+        nada se perde."""
         with self.lock:
             with self.plock:
                 batch, self.pending = self.pending, []
             if not batch:
                 return 0
             try:
-                for ts, mean, gust, angle, n, lat, lon in batch:
-                    self._write_sample(ts, mean, gust, angle, n, lat, lon)
+                if self.flush_fails >= self.FLUSH_ROW_BY_ROW_AFTER:
+                    written = self._write_row_by_row(batch)
+                else:
+                    for row in batch:
+                        self._write_sample(*row)
+                    written = len(batch)
                 self.db.commit()
             except Exception:
+                self.flush_fails += 1
                 try:
                     self.db.rollback()
                 except sqlite3.Error:
@@ -321,7 +332,27 @@ class Store:
                     # no maximo um dia na memoria (17280 blocos), se o disco ficar sem gravar
                     self.pending = (batch + self.pending)[-17280:]
                 raise
-            return len(batch)
+            self.flush_fails = 0
+            return written
+
+    def _write_row_by_row(self, batch):
+        ok, bad, err = 0, [], None
+        for row in batch:
+            self.db.execute("SAVEPOINT amostra")
+            try:
+                self._write_sample(*row)
+                self.db.execute("RELEASE amostra")
+                ok += 1
+            except Exception as e:
+                self.db.execute("ROLLBACK TO amostra")
+                self.db.execute("RELEASE amostra")
+                bad.append(row)
+                err = e
+        if bad and not ok:
+            raise err  # nenhuma passou: e o disco, nao a linha (o lote volta para a fila)
+        for row in bad:
+            log.warning("amostra descartada (falha ao gravar mesmo sozinha): ts=%s: %s", row[0], err)
+        return ok
 
     def _write_sample(self, ts, mean, gust, angle, n, lat, lon):
         day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
@@ -760,6 +791,7 @@ class Kiosk:
         self.since_active = None
         self.since_inactive = None
         self.last_launch = 0
+        self.launch_mono = 0.0   # mesma coisa no relogio monotonico (o vigia do fluxo usa este)
         self.last_wake = 0
         self.geo = None          # onde a janela foi aberta (x,y,w,h)
         self.touch_sig = None    # layout em que o touch foi mapeado pela ultima vez
@@ -926,6 +958,7 @@ class Kiosk:
                 args, env=e, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
             )
             self.last_launch = time.time()
+            self.launch_mono = time.monotonic()
             log.info("tela de vento aberta (pid %s)", self.proc.pid)
         except OSError as ex:
             log.warning("falha abrindo o Chromium: %s", ex)
@@ -952,15 +985,17 @@ class Kiosk:
 
     def stream_seen(self):
         """A pagina do kiosk esta recebendo o fluxo ao vivo (chamado pelo SSE a cada evento)."""
-        self.stream_t = time.time()
+        self.stream_t = time.monotonic()
 
-    def _check_stream(self, now):
+    def _check_stream(self, now=None):
         """A pagina do kiosk pode ficar parada em "SEM CONEXAO" com o servidor funcionando (visto
         no Chromium do Bookworm: o EventSource parou sem nenhuma conexao aberta). Ela mesma tenta
         reconectar e recarregar; se mesmo assim passar 2 min sem fluxo, reabre o Chromium.
-        No maximo 3 vezes em 30 min."""
+        No maximo 3 vezes em 30 min. Relogio monotonico: o Pi nao tem RTC e o chrony da passos
+        grandes no boot, que no relogio de parede pareceriam minutos sem fluxo."""
+        now = time.monotonic() if now is None else now
         self.stream_fixes = [t for t in self.stream_fixes if now - t < 1800]
-        if len(self.stream_fixes) >= 3 or now - max(self.last_launch, self.stream_t) < 120:
+        if len(self.stream_fixes) >= 3 or now - max(self.launch_mono, self.stream_t) < 120:
             return False
         self.stream_fixes.append(now)
         log.warning("a pagina do kiosk esta ha 2 min sem receber o vento ao vivo: reabrindo o Chromium%s",
@@ -1084,7 +1119,7 @@ class Kiosk:
                             self.misplaced_since = None
                 dead = self.proc is None or self.proc.poll() is not None
                 if not dead:
-                    self._check_stream(now)
+                    self._check_stream()
                 dead = self.proc is None or self.proc.poll() is not None
                 if dead and CFG["kiosk"] and now - self.last_launch > 15:
                     self._launch()  # caiu ou X ainda nao estava pronto: tenta de novo
@@ -1352,6 +1387,11 @@ class Server(ThreadingHTTPServer):
 
 
 # --------------------------------------------------------------------------------------
+def _locked(lock, fn):
+    with lock:
+        return fn()
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     store = Store(CFG["db"])
@@ -1390,15 +1430,17 @@ def main():
                 last_prune = time.time()
             stop.wait(1.0)
     finally:
-        kiosk.shutdown()
-        with wind.lock:
-            wind._flush_bucket()
-        wind.tick()
-        try:
-            store.flush()
-        except Exception as e:
-            log.warning("falha gravando amostras ao encerrar: %s", e)
-        httpd.shutdown()
+        # gravar primeiro (o systemd espera pouco no SIGTERM) e cada passo por conta propria:
+        # uma falha ao fechar o Chromium nao pode custar o ultimo minuto de amostras
+        for nome, passo in (("bloco atual", lambda: _locked(wind.lock, wind._flush_bucket)),
+                            ("amostras", store.flush),
+                            ("recorde", wind.tick),
+                            ("kiosk", kiosk.shutdown),
+                            ("http", httpd.shutdown)):
+            try:
+                passo()
+            except Exception as e:
+                log.warning("ao encerrar (%s): %s", nome, e)
     log.info("encerrado")
 
 

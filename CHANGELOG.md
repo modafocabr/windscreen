@@ -15,19 +15,23 @@ Performance on the Raspberry Pi 4 with OpenPlotter v4 (Debian 12 Bookworm, newer
 - The kiosk could stay for hours on "SEM CONEXÃO · o windscreen não está respondendo" with the server working: the
   live stream (`EventSource`) stopped without ever reaching the closed state, so the page never reconnected. The page
   now replaces the stream whenever 10 s pass without data, whatever its state (waiting 10 s, then up to 30 s between
-  tries); the kiosk window also reloads itself after 60 s without data if the server answers; and `windscreen.py`
-  reopens Chromium if the kiosk page receives nothing for 2 minutes (at most 3 times in 30 minutes). Every request of
-  the page now has a time limit, so a request that never gets an answer cannot hold one of the browser's connections.
+  tries); the kiosk window also reloads itself after 1 minute without data if the server answers (then after 2, 4, 8
+  and at most every 15 minutes while it keeps failing; the count lives in `sessionStorage` and is reset by the first
+  data); and `windscreen.py` reopens Chromium if the kiosk page receives nothing for 2 minutes (at most 3 times in 30
+  minutes; measured on the monotonic clock, because the Pi has no RTC and chrony steps the wall clock at boot). Every
+  request of the page now has a time limit, so a request that never gets an answer cannot hold one of the browser's
+  connections.
 
 ### Changed
 - The page no longer runs a 60 fps loop with the screen still (the kiosk's Chromium used about 45% of a core). The
   needle is animated at up to 30 fps only while it moves to a new angle (it stops 0.2° from it, under half a pixel);
   the big number, which shows one decimal and was already changed every 220 ms, is stepped every 220 ms; the loop
-  stops when both get there. Text, Beaufort bar and tiles are only touched when their value changes; theme colours are read once
-  per theme; the chart is redrawn when its data changes (the "now" dot every 5 s, it was every 1 s); the status dot
-  pulses with `transform`/`opacity` instead of `box-shadow`, and on the Pi's own screen (the kiosk window and the
-  half-screen layout shown by anchorscreen) it doesn't pulse at all, as in the night theme: even a compositor-only animation kept Chromium and Xorg drawing 60 frames a second, about a
-  quarter of a core on the Pi 4.
+  stops when both get there (an error inside a frame cannot leave it marked as running and freeze the needle). Text,
+  Beaufort bar and tiles are only touched when their value changes; theme colours are read once per theme; the chart
+  is redrawn when its data changes (the "now" dot every 5 s, it was every 1 s); the status dot pulses with
+  `transform`/`opacity` instead of `box-shadow`, and on the Pi's own screen (the kiosk window and the half-screen
+  layout shown by anchorscreen) it doesn't pulse at all, as in the night theme: even a compositor-only animation kept
+  Chromium and Xorg drawing 60 frames a second, about a quarter of a core on the Pi 4.
 - History: the 15-minute history is fetched once and shared by the chart and the two sparklines (it was fetched up to
   3 times every 10 s). Each chart range refreshes at a pace matching its bucket size (15 min: 5 s, 1 h: 10 s,
   6 h: 30 s, 24 h: 60 s).
@@ -36,7 +40,10 @@ Performance on the Raspberry Pi 4 with OpenPlotter v4 (Debian 12 Bookworm, newer
   minute. With `WS_TOUCH` empty the touch check doesn't run at all.
 - The 5-second buckets are kept in memory and written to SQLite once a minute in a single transaction, outside the
   wind lock (the reading of the wind never waits for the SD card), and on shutdown (`SIGTERM` from systemd). The
-  chart, the day maximum and the hall of fame include the samples not yet written.
+  chart, the day maximum and the hall of fame include the samples not yet written. On shutdown the samples are written
+  first, each shutdown step on its own, so a failure closing Chromium cannot cost the last minute. After 3 failed
+  batch writes in a row the samples are written one by one: a row that always fails is dropped (logged) instead of
+  blocking the others; if every row fails it is the disk, and nothing is dropped.
 - Chromium flags: `--disable-component-update` and `--disable-background-networking` (the kiosk profile had downloaded
   140 MB of components over the boat's 4G); removed the obsolete `--disable-infobars` and `--disable-translate`
   (translation stays off through `--disable-features=Translate,TranslateUI`).

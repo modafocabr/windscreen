@@ -552,8 +552,14 @@
     later(0, false);
   }
   function frame(now) {
-    if (now < nextFrame - 8) { later(nextFrame - now, slowWait); return; }
-    const dt = Math.min(1, (now - lastFrame) / 1000); lastFrame = now;
+    // erro no meio do quadro nao pode deixar o laco marcado como ligado (a agulha congelaria):
+    // sem agendar o proximo quadro, loopOn volta a false e o proximo dado religa
+    let scheduled = false;
+    try { scheduled = step(now); } finally { if (!scheduled) loopOn = false; }
+  }
+  function step(now) {
+    if (now < nextFrame - 8) { later(nextFrame - now, slowWait); return true; }
+    const dt = Math.max(0, Math.min(1, (now - lastFrame) / 1000)); lastFrame = now;
     if (live.s != null) {
       dispSpeed = dispSpeed == null ? live.s : dispSpeed + (live.s - dispSpeed) * (1 - Math.exp(-dt / 0.45));
       if (Math.abs(live.s - dispSpeed) < 0.02) dispSpeed = live.s;
@@ -565,9 +571,10 @@
     }
     const nDone = needleDone(), sDone = speedDone();
     if ((nDone && sDone) || now - lastTextUpdate >= TEXT_MS - 10) { lastTextUpdate = now; updateSpeed(); }
-    if (nDone && sDone) { loopOn = false; return; }
+    if (nDone && sDone) return false;
     nextFrame = now + (nDone ? TEXT_MS : FRAME_MS);
     later(nextFrame - performance.now(), nDone);
+    return true;
   }
   // numero grande, Beaufort e posicao do "tendencia": so quando o texto muda
   function updateSpeed() {
@@ -928,8 +935,16 @@
      Vigia: o EventSource pode ficar parado sem nunca chegar a CLOSED (visto no kiosk: 6 h em
      "SEM CONEXAO" com o servidor funcionando e nenhuma conexao aberta). Sem "state" por 10 s,
      fecha e abre outro, seja qual for o readyState, com espera crescente (10 s ate 30 s). Na
-     janela do kiosk, 60 s sem "state" e o servidor respondendo: recarrega a pagina inteira. */
+     janela do kiosk, sem "state" e com o servidor respondendo, recarrega a pagina inteira depois
+     de 1, 2, 4, 8 e no maximo 15 min (a contagem fica no sessionStorage, que sobrevive ao reload,
+     e zera quando chega um "state"): se o problema nao e da pagina, nao recarrega a cada minuto. */
+  const RELOAD_WAIT = [60000, 120000, 240000, 480000, 900000];
+  const sess = {
+    get(k) { try { return Number(sessionStorage.getItem(k)) || 0; } catch (e) { return 0; } },
+    set(k, v) { try { sessionStorage.setItem(k, String(v)); } catch (e) {} },
+  };
   let lastStateAt = Date.now(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = 0;
+  let reloads = sess.get("ws-reloads");
   setInterval(() => {
     const now = Date.now(), quiet = now - lastStateAt;
     if (quiet < 5000) return;
@@ -941,11 +956,13 @@
       esRetry = Math.min(esRetry + 5000, 30000);
       connect();
     }
-    if (KIOSK && quiet >= 60000 && now - reloadTried >= 60000) {
+    if (KIOSK && quiet >= RELOAD_WAIT[Math.min(reloads, RELOAD_WAIT.length - 1)] && now - reloadTried >= 60000) {
       reloadTried = now;
       // so recarrega se o servidor responde: com ele fora, a pagina de erro do Chromium nao
       // teria mais este vigia e a tela ficaria parada de vez
-      tfetch("/api/state", {}, 5000).then((r) => { if (r.ok) location.reload(); }).catch(() => {});
+      tfetch("/api/state", {}, 5000).then((r) => {
+        if (r.ok) { sess.set("ws-reloads", reloads + 1); location.reload(); }
+      }).catch(() => {});
     }
   }, 1000);
   function connect() {
@@ -958,6 +975,7 @@
     });
     me.addEventListener("state", (e) => {
       lastStateAt = Date.now(); esRetry = 10000;
+      if (reloads) { reloads = 0; sess.set("ws-reloads", 0); }
       st = JSON.parse(e.data);
       if (st.speed != null && live.s == null) { live = { s: st.speed, a: st.angle, t: st.last_t }; renderAngle(); }
       renderState();
