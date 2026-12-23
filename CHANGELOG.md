@@ -25,7 +25,9 @@ Performance on the Raspberry Pi 4 with OpenPlotter v4 (Debian 12 Bookworm, newer
   the big number, which shows one decimal and was already changed every 220 ms, is stepped every 220 ms; the loop
   stops when both get there. Text, Beaufort bar and tiles are only touched when their value changes; theme colours are read once
   per theme; the chart is redrawn when its data changes (the "now" dot every 5 s, it was every 1 s); the status dot
-  pulses with `transform`/`opacity` instead of `box-shadow`.
+  pulses with `transform`/`opacity` instead of `box-shadow`, and on the Pi's own screen (the kiosk window and the
+  half-screen layout shown by anchorscreen) it doesn't pulse at all, as in the night theme: even a compositor-only animation kept Chromium and Xorg drawing 60 frames a second, about a
+  quarter of a core on the Pi 4.
 - History: the 15-minute history is fetched once and shared by the chart and the two sparklines (it was fetched up to
   3 times every 10 s). Each chart range refreshes at a pace matching its bucket size (15 min: 5 s, 1 h: 10 s,
   6 h: 30 s, 24 h: 60 s).
@@ -36,8 +38,7 @@ Performance on the Raspberry Pi 4 with OpenPlotter v4 (Debian 12 Bookworm, newer
   wind lock (the reading of the wind never waits for the SD card), and on shutdown (`SIGTERM` from systemd). The
   chart, the day maximum and the hall of fame include the samples not yet written.
 - Chromium flags: `--disable-component-update` and `--disable-background-networking` (the kiosk profile had downloaded
-  140 MB of components over the boat's 4G); `PersistentHistograms` added to `--disable-features` (Chromium kept
-  rewriting its internal metrics in a memory-mapped file in the profile, about 300 KB a minute on the SD card); removed the obsolete `--disable-infobars` and `--disable-translate`
+  140 MB of components over the boat's 4G); removed the obsolete `--disable-infobars` and `--disable-translate`
   (translation stays off through `--disable-features=Translate,TranslateUI`).
 
 ### Added
