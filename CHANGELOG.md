@@ -7,6 +7,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-23
+
+### Fixed
+- After a power cut the history could get wind with the wrong time and lose real samples: the Pi has no battery
+  clock, so it starts with the last time saved by `fake-hwclock` until chrony or a GPS time source corrects it, and
+  the first samples landed on old times, replacing (`INSERT OR REPLACE`) samples recorded up to an hour before the
+  cut. windscreen now writes history only once the clock can be trusted: when the file in `WS_CLOCK_READY_FILE`
+  exists, or, without it, when the kernel reports the clock as synchronised (`adjtimex`, the same check as
+  `timedatectl`; outside Linux it doesn't wait). Meanwhile the screen works as usual, the 5-second blocks wait in
+  memory (up to 6 hours) and the chart shows them; when the clock becomes trusted they are written, with their times
+  corrected by the monotonic clock if it stepped meanwhile. A block still open when the clock steps is corrected the
+  same way. The record waits in memory too, and its time follows the step. `WS_CLOCK_WAIT=0` turns the check off.
+- A stored sample is never replaced any more (`INSERT OR IGNORE`; the daily summary only counts a block that was
+  really inserted), and a sample more than 60 s older than the newest stored one is refused, logged at most every
+  10 minutes.
+- A test of the kiosk stream could fail at random (it read the event before the server had marked the stream).
+
 ## [1.4.0] - 2026-12-23
 
 Performance on the Raspberry Pi 4 with OpenPlotter v4 (Debian 12 Bookworm, newer Chromium).
@@ -158,7 +175,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/modafocabr/windscreen/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/modafocabr/windscreen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/modafocabr/windscreen/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/modafocabr/windscreen/compare/v1.2.0...v1.2.1

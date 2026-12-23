@@ -95,11 +95,17 @@ CFG = {
     "flush_s": 60.0,         # grava as amostras no SQLite a cada 60 s (e ao encerrar)
     "retention_days": env("WS_RETENTION_DAYS", 365),  # historico detalhado (blocos de 5 s)
     # o resumo diario (maior rajada de cada dia, com hora e posicao) nunca e apagado
+    # Relogio confiavel antes de gravar (o Pi nao tem RTC: depois de um corte de energia o relogio
+    # volta para a ultima hora salva ate o NTP/GPS acertar). Com WS_CLOCK_READY_FILE, espera esse
+    # arquivo existir; sem ele, espera o kernel marcar o relogio como sincronizado (adjtimex, o
+    # mesmo "System clock synchronized" do timedatectl). WS_CLOCK_WAIT=0 grava sempre (ex.: RTC sem NTP).
+    "clock_ready_file": env("WS_CLOCK_READY_FILE", ""),
+    "clock_wait": env("WS_CLOCK_WAIT", True),
 }
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 log = logging.getLogger("windscreen")
 
@@ -244,13 +250,101 @@ class WSClient:
 
 
 # --------------------------------------------------------------------------------------
+# Relogio confiavel
+# --------------------------------------------------------------------------------------
+STA_UNSYNC = 0x0040  # <sys/timex.h>
+TIME_ERROR = 5       # retorno do adjtimex com o relogio fora de sincronia
+JUMP_S = 2.0         # diferenca entre relogio de parede e monotonico maior que isso = o relogio deu salto
+
+
+def wall_offset():
+    """Relogio de parede menos o monotonico. Constante enquanto o relogio nao da salto (o
+    monotonico nunca salta), entao serve para reconhecer e corrigir um salto do relogio."""
+    return time.time() - time.monotonic()
+
+
+def kernel_sync_ok(ret, status):
+    """Resultado do adjtimex: sincronizado = sem erro, sem TIME_ERROR e sem STA_UNSYNC."""
+    return ret >= 0 and ret != TIME_ERROR and not (status & STA_UNSYNC)
+
+
+def kernel_clock_synced():
+    """O kernel considera o relogio sincronizado (chrony/NTP ou quem mais o acerte)? Fora do
+    Linux nao ha como saber: considera pronto. Se o adjtimex nao responder, tambem."""
+    if not sys.platform.startswith("linux"):
+        return True
+    try:
+        import ctypes
+        import ctypes.util
+
+        class Timex(ctypes.Structure):
+            # so o comeco da struct timex; o resto fica na sobra (o kernel escreve a struct inteira)
+            _fields_ = [("modes", ctypes.c_uint), ("offset", ctypes.c_long), ("freq", ctypes.c_long),
+                        ("maxerror", ctypes.c_long), ("esterror", ctypes.c_long), ("status", ctypes.c_int),
+                        ("_rest", ctypes.c_byte * 256)]
+
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        tx = Timex()  # modes=0: so le
+        ret = libc.adjtimex(ctypes.byref(tx))
+        return kernel_sync_ok(ret, tx.status)
+    except Exception as e:
+        log.warning("relogio: adjtimex indisponivel (%s); gravando sem esperar a sincronizacao", e)
+        return True
+
+
+class ClockGate:
+    """Diz se o relogio de parede ja e confiavel para gravar historico. Uma vez pronto, fica
+    pronto ate o fim do processo (o relogio acertado nao desacerta porque o GPS ou a internet
+    caiu). Confere no maximo a cada CHECK_S segundos."""
+    CHECK_S = 5.0
+
+    def __init__(self, ready_file="", wait=True, check=kernel_clock_synced):
+        self.ready_file = ready_file
+        self.check = check
+        self._ready = not wait
+        self._next = 0.0
+        if not wait:
+            self.source = "WS_CLOCK_WAIT=0"
+        elif ready_file:
+            self.source = "arquivo %s" % ready_file
+        else:
+            self.source = "sincronizacao do kernel"
+
+    def ready(self):
+        if self._ready:
+            return True
+        now = time.monotonic()
+        if now < self._next:
+            return False
+        self._next = now + self.CHECK_S
+        ok = os.path.exists(self.ready_file) if self.ready_file else self.check()
+        if ok:
+            self._ready = True
+            log.info("relogio confiavel (%s): gravando o historico", self.source)
+        return ok
+
+
+# --------------------------------------------------------------------------------------
 # Banco de dados
 # --------------------------------------------------------------------------------------
 class Store:
-    def __init__(self, path):
+    HOLD_MAX = 4320      # amostras guardadas na memoria esperando o relogio (6 h de blocos de 5 s)
+    MARGIN_S = 60        # amostra mais antiga que a ultima gravada menos isso e recusada
+    REFUSE_LOG_S = 600   # log das recusadas: a primeira, depois no maximo um resumo a cada 10 min
+
+    def __init__(self, path, clock=None):
         self.lock = threading.Lock()   # banco
         self.plock = threading.Lock()  # fila de amostras ainda nao gravadas (nunca espera o disco)
         self.pending = []
+        # sem clock = relogio sempre confiavel (testes, uso como biblioteca); o main() passa um ClockGate
+        self.clock = clock
+        self.held = collections.deque(maxlen=self.HOLD_MAX)  # (linha, offset) esperando o relogio
+        self.held_full_logged = False
+        self.wait_logged = 0.0
+        self.offset = wall_offset      # trocavel nos testes
+        self.refused = 0
+        self.refused_log_t = None
+        self.jump_logged = None
         self.flush_fails = 0           # gravacoes em lote que falharam seguidas
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -266,6 +360,8 @@ class Store:
         )
         self.db.commit()
         self._backfill_days()
+        # amostra mais nova gravada: referencia para recusar amostra com hora para tras
+        self.max_ts = self.db.execute("SELECT MAX(ts) FROM samples").fetchone()[0]
 
     def _backfill_days(self):
         with self.lock:
@@ -294,13 +390,62 @@ class Store:
             self.db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (k, json.dumps(v)))
             self.db.commit()
 
-    def add_sample(self, ts, mean, gust, angle, n, pos=None):
+    def clock_ready(self):
+        return self.clock is None or self.clock.ready()
+
+    def _note_jump(self, off, off_now):
+        """Um log por salto do relogio (nao um por amostra)."""
+        d = int(round(off_now - off))
+        if d != self.jump_logged:
+            self.jump_logged = d
+            log.warning("o relogio deu salto de %+d s: as amostras carimbadas antes dele foram corrigidas "
+                        "pelo relogio monotonico", d)
+
+    def _restamp(self, row, off, off_now, quiet=False):
+        """Linha carimbada com o relogio de antes de um salto: corrige o ts pela diferenca, em
+        multiplos de 5 s (continua alinhada aos blocos). off = relogio de parede menos o
+        monotonico quando o bloco comecou; None = sem como saber, fica como esta."""
+        if off is None or abs(off_now - off) <= JUMP_S:
+            return row
+        if not quiet:
+            self._note_jump(off, off_now)
+        return (row[0] + int(round((off_now - off) / 5.0)) * 5,) + tuple(row[1:])
+
+    def _release_held(self):
+        """Relogio ficou confiavel: as amostras da espera vao para a fila de gravacao, corrigidas
+        se o relogio deu salto enquanto elas esperavam. Chamar com plock."""
+        if not self.held:
+            return
+        off_now = self.offset()
+        rows = [self._restamp(r, o, off_now) for r, o in self.held]
+        log.info("relogio confiavel: %d amostra(s) da espera vao para o banco", len(rows))
+        self.held.clear()
+        self.pending = rows + self.pending
+
+    def add_sample(self, ts, mean, gust, angle, n, pos=None, off=None):
         """Guarda o bloco de 5 s na memoria; flush() grava tudo de uma vez (a cada 60 s e ao
         encerrar). Assim a leitura do vento nunca espera o cartao SD e o SD recebe uma
-        transacao por minuto em vez de doze."""
+        transacao por minuto em vez de doze. Enquanto o relogio nao e confiavel, o bloco espera
+        a parte (held) e nao vai para o banco."""
         lat, lon = pos if pos else (None, None)
+        row = (ts, mean, gust, angle, n, lat, lon)
+        ready = self.clock_ready()  # fora do plock: pode ler um arquivo ou chamar o kernel
         with self.plock:
-            self.pending.append((ts, mean, gust, angle, n, lat, lon))
+            if ready:
+                self._release_held()
+                self.pending.append(self._restamp(row, off, self.offset()))
+                return
+            if len(self.held) == self.held.maxlen and not self.held_full_logged:
+                self.held_full_logged = True
+                log.warning("relogio ainda nao confiavel ha mais de %d h: descartando as amostras mais antigas "
+                            "da espera", self.HOLD_MAX * 5 // 3600)
+            self.held.append((row, off))
+            now = time.monotonic()
+            if not self.wait_logged or now - self.wait_logged >= 3600:
+                self.wait_logged = now
+                log.warning("relogio ainda nao confiavel (%s): %d amostra(s) esperando na memoria, o historico "
+                            "so e gravado depois que ele acertar (WS_CLOCK_WAIT=0 grava sem esperar)",
+                            self.clock.source, len(self.held))
 
     FLUSH_ROW_BY_ROW_AFTER = 3
 
@@ -309,18 +454,23 @@ class Store:
         Depois de 3 falhas seguidas grava linha a linha: uma linha que sempre falha nao pode
         travar as outras. Ela e descartada (com log); se todas falham, o problema e o disco e
         nada se perde."""
+        if self.held and self.clock_ready():
+            with self.plock:
+                self._release_held()
         with self.lock:
             with self.plock:
                 batch, self.pending = self.pending, []
             if not batch:
                 return 0
+            ref = self.max_ts
             try:
                 if self.flush_fails >= self.FLUSH_ROW_BY_ROW_AFTER:
-                    written = self._write_row_by_row(batch)
+                    written, ref = self._write_row_by_row(batch, ref)
                 else:
+                    written = 0
                     for row in batch:
-                        self._write_sample(*row)
-                    written = len(batch)
+                        w, ref = self._write_checked(row, ref)
+                        written += w
                 self.db.commit()
             except Exception:
                 self.flush_fails += 1
@@ -332,17 +482,40 @@ class Store:
                     # no maximo um dia na memoria (17280 blocos), se o disco ficar sem gravar
                     self.pending = (batch + self.pending)[-17280:]
                 raise
+            self.max_ts = ref  # so depois do commit: um lote desfeito nao mexe na referencia
             self.flush_fails = 0
             return written
 
-    def _write_row_by_row(self, batch):
-        ok, bad, err = 0, [], None
+    def _write_checked(self, row, ref):
+        """Grava uma linha, menos a que tem hora mais antiga que a ultima gravada (ref) menos
+        MARGIN_S: relogio que voltou para tras nao escreve no passado. Devolve (gravadas, ref)."""
+        ts = row[0]
+        if ref is not None and ts < ref - self.MARGIN_S:
+            self._refuse(ts, ref)
+            return 0, ref
+        inserted = self._write_sample(*row)
+        return (0 if inserted is False else 1), (ts if ref is None else max(ref, ts))
+
+    def _refuse(self, ts, ref):
+        self.refused += 1
+        now = time.monotonic()
+        if self.refused_log_t is None or now - self.refused_log_t >= self.REFUSE_LOG_S:
+            fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+            log.warning("%d amostra(s) recusada(s): hora (%s) anterior a da ultima gravada (%s). O relogio "
+                        "voltou para tras? Nada gravado e substituido; proximo aviso em ate %d min",
+                        self.refused, fmt(ts), fmt(ref), self.REFUSE_LOG_S // 60)
+            self.refused = 0
+            self.refused_log_t = now
+
+    def _write_row_by_row(self, batch, ref):
+        ok, written, bad, err = 0, 0, [], None
         for row in batch:
             self.db.execute("SAVEPOINT amostra")
             try:
-                self._write_sample(*row)
+                w, ref = self._write_checked(row, ref)
                 self.db.execute("RELEASE amostra")
                 ok += 1
+                written += w
             except Exception as e:
                 self.db.execute("ROLLBACK TO amostra")
                 self.db.execute("RELEASE amostra")
@@ -352,14 +525,19 @@ class Store:
             raise err  # nenhuma passou: e o disco, nao a linha (o lote volta para a fila)
         for row in bad:
             log.warning("amostra descartada (falha ao gravar mesmo sozinha): ts=%s: %s", row[0], err)
-        return ok
+        return written, ref
 
     def _write_sample(self, ts, mean, gust, angle, n, lat, lon):
+        """Insere o bloco e soma no resumo do dia. Um bloco ja gravado com o mesmo ts nunca e
+        substituido (so acontece reiniciando o servico dentro dos mesmos 5 s, ou com o relogio
+        errado): devolve False e o resumo do dia fica como esta."""
         day = datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
-        self.db.execute(
-            "INSERT OR REPLACE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO samples(ts,mean,gust,angle,n) VALUES(?,?,?,?,?)",
             (ts, mean, gust, angle, n),
         )
+        if cur.rowcount == 0:
+            return False
         r = self.db.execute("SELECT gust FROM days WHERE day=?", (day,)).fetchone()
         if r is None:
             self.db.execute(
@@ -372,10 +550,24 @@ class Store:
                 self.db.execute(
                     "UPDATE days SET gust=?, gust_ts=?, lat=?, lon=? WHERE day=?", (gust, ts, lat, lon, day)
                 )
+        return True
+
+    def drop_held(self):
+        """Ao encerrar com o relogio ainda nao confiavel: a espera nao vai para o banco."""
+        with self.plock:
+            if self.held:
+                log.warning("encerrando com o relogio ainda nao confiavel: %d amostra(s) da espera descartadas",
+                            len(self.held))
+                self.held.clear()
 
     def _pending_since(self, t0):
+        """Fila ainda nao gravada (grafico, maximo do dia), inclusive a que espera o relogio."""
         with self.plock:
-            return [p[:5] for p in self.pending if p[0] >= t0]
+            rows = list(self.pending)
+            if self.held:
+                off_now = self.offset()
+                rows += [self._restamp(r, o, off_now, quiet=True) for r, o in self.held]
+        return [p[:5] for p in rows if p[0] >= t0]
 
     def prune(self, days):
         cut = int(time.time() - days * 86400)
@@ -478,10 +670,12 @@ class Wind:
         self.cur = None
         self.bucket = None
         self.bkt = None
+        self.bucket_off = None
         self.session = None
         self.today = None
         self.record = store.get("record", {"v": 0.0, "ts": None, "lat": None, "lon": None, "peak": 0.0})
         self.record_dirty = False
+        self.record_off = None  # relogio de parede menos monotonico quando o recorde mudou
         self.pos = None
         self.sog = None
         self.new_events = collections.deque(maxlen=10)
@@ -554,6 +748,7 @@ class Wind:
         if self.bucket != b:
             self._flush_bucket()
             self.bucket = b
+            self.bucket_off = t - time.monotonic()  # com que relogio este bloco foi carimbado
             self.bkt = [0.0, 0, -1.0, 0.0, 0.0]
         k = self.bkt
         k[0] += v
@@ -571,7 +766,8 @@ class Wind:
             gust = mx if mx >= 0 else mean
             ang = math.degrees(math.atan2(si, co)) if (si or co) else None
             try:
-                self.store.add_sample(self.bucket, round(mean, 3), round(gust, 3), ang, n, self.pos)
+                self.store.add_sample(self.bucket, round(mean, 3), round(gust, 3), ang, n, self.pos,
+                                      off=self.bucket_off)
             except Exception as e:  # nunca derruba a leitura por causa do disco
                 log.warning("falha gravando amostra: %s", e)
         self.bkt = None
@@ -611,6 +807,7 @@ class Wind:
             eligible = climbing or (prev_ts is not None and prev_ts < s["start"])
             lat, lon = self.pos if self.pos else (None, None)
             self.record.update({"v": g3, "ts": t, "lat": lat, "lon": lon})
+            self.record_off = t - time.monotonic()
             self.record_dirty = True
             if eligible and (not climbing or g3 - self.record.get("_announced", 0) > 0.5):
                 self.record["_announced"] = g3
@@ -620,7 +817,14 @@ class Wind:
     # ---- manutencao periodica (thread principal)
     def tick(self):
         with self.lock:
-            if self.record_dirty:
+            # o recorde fica na memoria ate o relogio ser confiavel; se ele deu salto depois do
+            # recorde, a hora do recorde e corrigida pelo relogio monotonico
+            if self.record_dirty and self.store.clock_ready():
+                if self.record_off is not None:
+                    d = wall_offset() - self.record_off
+                    if abs(d) > JUMP_S and self.record.get("ts") is not None:
+                        self.record["ts"] += d
+                    self.record_off = None
                 self.store.put("record", self.record)
                 self.record_dirty = False
             # fecha o bloco de 5 s se parou de chegar dado
@@ -1394,7 +1598,11 @@ def _locked(lock, fn):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    store = Store(CFG["db"])
+    clock = ClockGate(CFG["clock_ready_file"], CFG["clock_wait"])
+    store = Store(CFG["db"], clock=clock)
+    if not clock.ready():
+        log.warning("relogio ainda nao confiavel (%s): a tela funciona, mas o historico espera na memoria "
+                    "ate ele acertar", clock.source)
     wind = Wind(store)
     kiosk = Kiosk(wind)
     stop = threading.Event()
@@ -1434,6 +1642,7 @@ def main():
         # uma falha ao fechar o Chromium nao pode custar o ultimo minuto de amostras
         for nome, passo in (("bloco atual", lambda: _locked(wind.lock, wind._flush_bucket)),
                             ("amostras", store.flush),
+                            ("espera", store.drop_held),
                             ("recorde", wind.tick),
                             ("kiosk", kiosk.shutdown),
                             ("http", httpd.shutdown)):
