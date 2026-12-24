@@ -7,6 +7,26 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-24
+
+### Fixed
+- The screen showed "SEM CONEXÃO" for about 5 seconds every 10 minutes, on the Pi's own screen and on phones. Every
+  live stream is closed on purpose every 10 minutes (so a suspended phone tab doesn't hold a slot for ever), but
+  the server sent `Connection: keep-alive`, which makes Python's `http.server` keep the socket open waiting for
+  another request (up to 30 s): the stream stopped without ending, so the browser never reconnected, and only the
+  page's own watchdog reopened it after 10 s without data. Seen on the Pi (the kiosk stream stopped and the next
+  one opened 9 to 10 s later, twice in a row) and with a probe (30 s of silence). The stream now says
+  `Connection: close` and the socket closes as soon as it ends; the "too many open pages" 503 says it too.
+- Before closing a stream on purpose the server sends a `bye` event and the page opens the next one at once, so
+  the change every 10 minutes is no longer visible. On an error the page reopens the stream itself after 2 s,
+  doubling the wait up to 15 s while the errors go on (server down, 503, Caddy's 502), instead of relying on the browser.
+- A step of the clock (chrony corrects the Pi in steps after a power cut) no longer causes trouble on the screen:
+  the server's 1-second rhythm, the page's "SEM CONEXÃO" watchdog, its reload backoff and the chart refresh use a
+  monotonic clock. Before, a step back froze the chart until the clock caught up and could pause the live stream
+  until the watchdog reopened it, and a step forward showed "SEM CONEXÃO" and could reload the kiosk page.
+- A phone coming back from sleep checks how long it went without data and reopens the stream and the chart at
+  once when it was more than 5 s.
+
 ## [1.4.1] - 2026-12-23
 
 ### Fixed
@@ -189,7 +209,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/modafocabr/windscreen/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/modafocabr/windscreen/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/modafocabr/windscreen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/modafocabr/windscreen/compare/v1.2.1...v1.3.0

@@ -168,7 +168,7 @@ Sem o anchorscreen instalado, nada muda.
 | `GET /api/state` | valores atuais, rajada/média, sessão, dia, recorde, giro, posição |
 | `GET /api/history?range=15m\|1h\|6h\|24h` | séries reduzidas (média, rajada, ângulo) |
 | `GET /api/top` | recorde + 30 dias mais ventosos |
-| `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) e `state` (1 Hz) |
+| `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) e `state` (1 Hz); `bye` logo antes de o servidor fechar um stream de propósito (a cada 10 min), para a página abrir o próximo na hora |
 | `POST /api/dismiss` | fecha o kiosk até o próximo ciclo do instrumento; só do próprio Pi, com o cabeçalho `X-Windscreen: 1` |
 | `POST /api/where` | usado pela página do kiosk (`?kiosk=1`) pra informar a posição da janela; só localhost |
 

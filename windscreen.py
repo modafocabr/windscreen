@@ -105,7 +105,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 log = logging.getLogger("windscreen")
 
@@ -1577,7 +1577,7 @@ def make_handler(wind, store, kiosk):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _send(self, code, body, ctype="application/json; charset=utf-8", close=False):
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, separators=(",", ":")).encode()
             elif isinstance(body, str):
@@ -1588,6 +1588,8 @@ def make_handler(wind, store, kiosk):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close:  # o proxy nao devolve ao pool uma conexao que o servidor vai fechar
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
@@ -1666,7 +1668,7 @@ def make_handler(wind, store, kiosk):
             # a tela do proprio Pi (kiosk e o meio a meio do anchorscreen) nunca fica sem vaga
             local = self._local()
             if not local and not streams.acquire(blocking=False):
-                return self._send(503, {"error": "too many open pages"})
+                return self._send(503, {"error": "too many open pages"}, close=True)
             try:
                 self._stream_body(local and kiosk_page)
             finally:
@@ -1677,22 +1679,32 @@ def make_handler(wind, store, kiosk):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "keep-alive")
+            # "close", nunca "keep-alive": o send_header do http.server troca o close_connection
+            # pelo valor desse cabecalho, e com "keep-alive" o servidor parava de mandar no fim do
+            # stream mas deixava o socket aberto esperando outra requisicao (30 s): o navegador nao
+            # via o fim e a pagina ficava em "SEM CONEXAO" a cada troca. Sem tamanho, a resposta
+            # termina quando a conexao fecha.
+            self.send_header("Connection", "close")
             self.end_headers()
-            last_seq, last_live, last_state = -1, 0.0, 0.0
+            self.close_connection = True
+            last_seq, last_live, last_state = -1, float("-inf"), float("-inf")
             try:
-                self.wfile.write(b"retry: 2000\n\n")
+                # a pagina reabre sozinha (bye na hora, erro em 2 s com espera crescente): o retry do
+                # navegador fica mais longo para os dois nao pedirem juntos
+                self.wfile.write(b"retry: 5000\n\n")
                 self._event("state", full_state())
-                last_state = time.time()
+                last_state = time.monotonic()  # cadencia monotonica: um salto do relogio nao para o envio
                 if kiosk_page:
                     kiosk.stream_seen()
-                # cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura
-                # a vaga para sempre (o navegador reconecta sozinho em 2 s, pelo "retry")
-                ends = last_state + STREAM_MAX_S
-                while time.time() < ends:
+                # Cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura a
+                # vaga para sempre, e uma pagina do kiosk travada (que nao reabre) para de marcar
+                # stream_seen, e o _check_stream reabre o Chromium. Antes de fechar, o evento "bye"
+                # pede a pagina para abrir outro na hora, e o socket fecha logo em seguida.
+                ends = time.monotonic() + STREAM_MAX_S
+                while time.monotonic() < ends:
                     with wind.cond:
                         wind.cond.wait(timeout=1.0)
-                    now = time.time()
+                    now = time.monotonic()
                     lv = wind.live()
                     if lv["seq"] != last_seq and now - last_live >= 0.2:
                         self._event("live", lv)
@@ -1702,6 +1714,7 @@ def make_handler(wind, store, kiosk):
                         last_state = now
                         if kiosk_page:
                             kiosk.stream_seen()
+                self._event("bye", {})
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 

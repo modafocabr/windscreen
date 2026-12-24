@@ -693,11 +693,11 @@
      os tres usam a mesma busca. Cada janela atualiza num ritmo que combina com o tamanho do
      bloco dela (15 min: 5 s; 1 h: 10 s; 6 h: 30 s; 24 h: 60 s); os mini graficos, a cada 10 s. */
   const REFRESH = { "15m": 5000, "1h": 10000, "6h": 30000, "24h": 60000 };
-  let histAt = 0, h15At = 0, histSeq = 0, chartStateKey = null;
+  let histAt = -Infinity, h15At = -Infinity, histSeq = 0, chartStateKey = null;
   const getHist = async (r) => { const d = await (await tfetch("/api/history?range=" + r)).json(); d.range = r; return d; };
   async function loadHist() {
     const my = ++histSeq, r = range;
-    histAt = Date.now();
+    histAt = performance.now();  // monotonico: um salto do relogio nao congela o grafico
     try {
       const d = await getHist(r);
       if (my !== histSeq) return;  // trocou de janela no meio: vale a busca mais nova
@@ -706,11 +706,11 @@
     } catch (e) {}
   }
   async function loadH15() {
-    h15At = Date.now();
+    h15At = performance.now();
     try { h15 = await getHist("15m"); drawSparks(); } catch (e) {}
   }
   setInterval(() => {
-    const now = Date.now();
+    const now = performance.now();
     if (now - histAt >= (REFRESH[range] || 10000) - 250) loadHist();
     if (range !== "15m" && now - h15At >= 10000 - 250) loadH15();
   }, 1000);
@@ -937,16 +937,25 @@
      fecha e abre outro, seja qual for o readyState, com espera crescente (10 s ate 30 s). Na
      janela do kiosk, sem "state" e com o servidor respondendo, recarrega a pagina inteira depois
      de 1, 2, 4, 8 e no maximo 15 min (a contagem fica no sessionStorage, que sobrevive ao reload,
-     e zera quando chega um "state"): se o problema nao e da pagina, nao recarrega a cada minuto. */
+     e zera quando chega um "state"): se o problema nao e da pagina, nao recarrega a cada minuto.
+     A troca de conexao a cada 10 min nao depende da reconexao do navegador: o servidor manda "bye"
+     antes de fechar e a pagina abre outra na hora. Num erro, a pagina reabre sozinha em 2 s, com
+     espera crescente ate 15 s se o erro se repetir (servidor fora, 503, 502 do Caddy). Os tempos sao do
+     performance.now(), monotonico: um salto do relogio do aparelho (o chrony acerta o Pi aos
+     saltos) nao vira "SEM CONEXAO" nem recarrega a pagina. Como o performance.now() para enquanto
+     o celular dorme, ao voltar a ficar visivel a pagina confere pelo relogio de parede e reabre
+     na hora se ficou mais de 5 s sem dados. */
   const RELOAD_WAIT = [60000, 120000, 240000, 480000, 900000];
   const sess = {
     get(k) { try { return Number(sessionStorage.getItem(k)) || 0; } catch (e) { return 0; } },
     set(k, v) { try { sessionStorage.setItem(k, String(v)); } catch (e) {} },
   };
-  let lastStateAt = Date.now(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = 0;
+  const mnow = () => performance.now();
+  let lastStateAt = mnow(), lastStateWall = Date.now(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = -Infinity;
+  let errDelay = 2000;
   let reloads = sess.get("ws-reloads");
   setInterval(() => {
-    const now = Date.now(), quiet = now - lastStateAt;
+    const now = mnow(), quiet = now - lastStateAt;
     if (quiet < 5000) return;
     $("dot").classList.remove("on");
     $("nosig").classList.add("show");
@@ -968,25 +977,44 @@
   function connect() {
     if (es) { try { es.close(); } catch (e) {} }
     const me = es = new EventSource(KIOSK ? "/api/stream?kiosk=1" : "/api/stream");
-    esOpenedAt = Date.now();
+    esOpenedAt = mnow();
     me.addEventListener("live", (e) => {
       const d = JSON.parse(e.data);
       live = d; renderAngle(); kick();
     });
     me.addEventListener("state", (e) => {
-      lastStateAt = Date.now(); esRetry = 10000;
+      lastStateAt = mnow(); lastStateWall = Date.now(); esRetry = 10000; errDelay = 2000;
       if (reloads) { reloads = 0; sess.set("ws-reloads", 0); }
       st = JSON.parse(e.data);
       if (st.speed != null && live.s == null) { live = { s: st.speed, a: st.angle, t: st.last_t }; renderAngle(); }
       renderState();
       kick();
     });
+    // o servidor vai fechar esta conexao (troca programada): abre outra ja
+    me.addEventListener("bye", () => { if (me === es) connect(); });
     me.onerror = () => {
       $("dot").classList.remove("on");
-      // erro HTTP (503, servico reiniciando) fecha o EventSource de vez: reabre sozinho
-      if (me === es && me.readyState === EventSource.CLOSED) setTimeout(() => { if (me === es) connect(); }, 3000);
+      // Erro HTTP (503, servico reiniciando) fecha o EventSource de vez: se ele nao estiver aberto
+      // depois da espera, a pagina reabre. A espera dobra a cada erro seguido (2 s ate 15 s).
+      if (me !== es) return;
+      const wait = errDelay;
+      errDelay = Math.min(errDelay * 2, 15000);
+      setTimeout(() => { if (me === es && me.readyState !== EventSource.OPEN) connect(); }, wait);
     };
   }
+
+  // celular voltando do bloqueio: o performance.now() nao contou o tempo dormindo
+  function wake() {
+    if (document.visibilityState !== "visible" || Date.now() - lastStateWall <= 5000) return;
+    lastStateAt = Math.min(lastStateAt, mnow() - 5000);  // aviso ja no proximo segundo, sem contar como minutos parados
+    histAt = h15At = -Infinity;       // e os graficos buscam o historico de novo
+    errDelay = 2000;
+    lastStateWall = Date.now();       // pageshow e visibilitychange juntos: reabre uma vez so
+    connect();
+  }
+  document.addEventListener("visibilitychange", wake);
+  addEventListener("pageshow", wake);
+  addEventListener("online", wake);
 
   /* A janela do kiosk (aberta pelo windscreen.py com ?kiosk=1) informa onde esta. Se um hotplug
      da TV jogar a janela pra outra tela, o windscreen.py percebe e reabre na DSI. */
