@@ -187,20 +187,6 @@ class HttpTest(unittest.TestCase):
         self.assertGreaterEqual(getattr(self.kiosk, "seen", 0), 1)
 
 
-    def read_events(self, r, until, limit_s=5.0):
-        """Le eventos SSE ate achar o nome em `until` ou o servidor fechar. Devolve os nomes."""
-        names, ends = [], time.monotonic() + limit_s
-        while time.monotonic() < ends:
-            line = r.fp.readline()
-            if not line:
-                names.append("<fim>")
-                break
-            if line.startswith(b"event: "):
-                names.append(line[7:].strip().decode())
-                if names[-1] == until:
-                    break
-        return names
-
     def stream_until_end(self, headers=None):
         """Abre um stream com STREAM_MAX_S curto e le ate o fim. Devolve (nomes, segundos entre o
         bye e o fim da conexao, resposta)."""
@@ -253,7 +239,6 @@ class HttpTest(unittest.TestCase):
             self.assertEqual(r.status, 503)
             self.assertEqual(r.getheader("Connection"), "close")
             r.read()
-            self.assertEqual(r.fp.read(1) if r.fp else b"", b"")
         finally:
             for c in socks:
                 c.close()

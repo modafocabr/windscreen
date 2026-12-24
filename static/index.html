@@ -940,7 +940,7 @@
      e zera quando chega um "state"): se o problema nao e da pagina, nao recarrega a cada minuto.
      A troca de conexao a cada 10 min nao depende da reconexao do navegador: o servidor manda "bye"
      antes de fechar e a pagina abre outra na hora. Num erro, a pagina reabre sozinha em 2 s, com
-     espera crescente ate 30 s se o erro se repetir (servidor fora, 503). Os tempos sao do
+     espera crescente ate 15 s se o erro se repetir (servidor fora, 503, 502 do Caddy). Os tempos sao do
      performance.now(), monotonico: um salto do relogio do aparelho (o chrony acerta o Pi aos
      saltos) nao vira "SEM CONEXAO" nem recarrega a pagina. Como o performance.now() para enquanto
      o celular dorme, ao voltar a ficar visivel a pagina confere pelo relogio de parede e reabre
@@ -995,10 +995,10 @@
     me.onerror = () => {
       $("dot").classList.remove("on");
       // Erro HTTP (503, servico reiniciando) fecha o EventSource de vez: se ele nao estiver aberto
-      // depois da espera, a pagina reabre. A espera dobra a cada erro seguido (2 s ate 30 s).
+      // depois da espera, a pagina reabre. A espera dobra a cada erro seguido (2 s ate 15 s).
       if (me !== es) return;
       const wait = errDelay;
-      errDelay = Math.min(errDelay * 2, 30000);
+      errDelay = Math.min(errDelay * 2, 15000);
       setTimeout(() => { if (me === es && me.readyState !== EventSource.OPEN) connect(); }, wait);
     };
   }
@@ -1009,6 +1009,7 @@
     lastStateAt = Math.min(lastStateAt, mnow() - 5000);  // aviso ja no proximo segundo, sem contar como minutos parados
     histAt = h15At = -Infinity;       // e os graficos buscam o historico de novo
     errDelay = 2000;
+    lastStateWall = Date.now();       // pageshow e visibilitychange juntos: reabre uma vez so
     connect();
   }
   document.addEventListener("visibilitychange", wake);

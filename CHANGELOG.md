@@ -19,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `Connection: close` and the socket closes as soon as it ends; the "too many open pages" 503 says it too.
 - Before closing a stream on purpose the server sends a `bye` event and the page opens the next one at once, so
   the change every 10 minutes is no longer visible. On an error the page reopens the stream itself after 2 s,
-  doubling the wait up to 30 s while the errors go on (server down, 503), instead of relying on the browser.
+  doubling the wait up to 15 s while the errors go on (server down, 503, Caddy's 502), instead of relying on the browser.
 - A step of the clock (chrony corrects the Pi in steps after a power cut) no longer causes trouble on the screen:
   the server's 1-second rhythm, the page's "SEM CONEXÃO" watchdog, its reload backoff and the chart refresh use a
   monotonic clock. Before, a step back froze the chart until the clock caught up and could pause the live stream
