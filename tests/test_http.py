@@ -201,32 +201,62 @@ class HttpTest(unittest.TestCase):
                     break
         return names
 
-    def test_remote_stream_says_bye_before_closing(self):
+    def stream_until_end(self, headers=None):
+        """Abre um stream com STREAM_MAX_S curto e le ate o fim. Devolve (nomes, segundos entre o
+        bye e o fim da conexao, resposta)."""
         saved = ws.STREAM_MAX_S
         ws.STREAM_MAX_S = 1.5
         try:
-            c, r = self.open_stream({"X-Forwarded-For": "100.112.1.2"})
-            names = self.read_events(r, "<fim>")
+            c, r = self.open_stream(headers)
+            names, bye_at, end_at = [], None, None
+            ends = time.monotonic() + 5
+            while time.monotonic() < ends:
+                line = r.fp.readline()
+                if not line:
+                    end_at = time.monotonic()
+                    names.append("<fim>")
+                    break
+                if line.startswith(b"event: "):
+                    names.append(line[7:].strip().decode())
+                    if names[-1] == "bye":
+                        bye_at = time.monotonic()
             c.close()
         finally:
             ws.STREAM_MAX_S = saved
+        gap = end_at - bye_at if bye_at is not None and end_at is not None else None
+        return names, gap, r
+
+    def test_remote_stream_says_bye_and_closes_at_once(self):
+        names, gap, r = self.stream_until_end({"X-Forwarded-For": "100.112.1.2"})
         self.assertEqual(names[0], "state")
-        # o servidor fecha o socket logo depois do "bye" (antes ficava aberto 30 s sem mandar nada)
+        # antes o socket ficava aberto 30 s depois do fim, sem mandar nada
         self.assertEqual(names[-2:], ["bye", "<fim>"])
+        self.assertLess(gap, 1.0)
         self.assertEqual(r.getheader("Connection"), "close")
 
-    def test_pi_screen_stream_is_not_rotated(self):
-        saved = ws.STREAM_MAX_S
-        ws.STREAM_MAX_S = 0.5
+    def test_pi_screen_stream_also_changes_with_bye(self):
+        # a tela do Pi tambem troca de conexao: uma pagina travada para de reabrir e o
+        # windscreen percebe (stream_seen para) e reabre o Chromium
+        names, gap, _ = self.stream_until_end()
+        self.assertEqual(names[-2:], ["bye", "<fim>"])
+        self.assertLess(gap, 1.0)
+
+    def test_stream_slots_full_answers_503_and_closes(self):
+        via_proxy = {"X-Forwarded-For": "100.112.1.2"}
+        socks = []
         try:
-            c, r = self.open_stream()
-            names = self.read_events(r, "<fim>", limit_s=2.5)
-            c.close()
+            for _ in range(2):
+                c, r = self.open_stream(via_proxy)
+                socks.append(c)
+            c, r = self.open_stream(via_proxy)
+            socks.append(c)
+            self.assertEqual(r.status, 503)
+            self.assertEqual(r.getheader("Connection"), "close")
+            r.read()
+            self.assertEqual(r.fp.read(1) if r.fp else b"", b"")
         finally:
-            ws.STREAM_MAX_S = saved
-        self.assertNotIn("bye", names)
-        self.assertNotIn("<fim>", names)
-        self.assertGreaterEqual(names.count("state"), 2)
+            for c in socks:
+                c.close()
 
     def test_state_keeps_coming_when_the_wall_clock_steps_back(self):
         real = ws.time.time

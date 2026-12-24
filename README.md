@@ -168,7 +168,7 @@ Without anchorscreen installed nothing changes.
 | `GET /api/state` | current values, gust/mean, session, today, record, swing, position |
 | `GET /api/history?range=15m\|1h\|6h\|24h` | downsampled series (mean, gust, angle) |
 | `GET /api/top` | record + 30 windiest days |
-| `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) and `state` (1 Hz); `bye` just before the server closes a stream on purpose (every 10 min, not for the Pi's own screen), so the page reopens at once |
+| `GET /api/stream` | Server-Sent Events: `live` (~5 Hz) and `state` (1 Hz); `bye` just before the server closes a stream on purpose (every 10 min), so the page opens the next one at once |
 | `POST /api/dismiss` | close the kiosk until the next instrument cycle; only from the Pi itself, with the header `X-Windscreen: 1` |
 | `POST /api/where` | used by the kiosk page (`?kiosk=1`) to report its window position; localhost only |
 

@@ -938,18 +938,21 @@
      janela do kiosk, sem "state" e com o servidor respondendo, recarrega a pagina inteira depois
      de 1, 2, 4, 8 e no maximo 15 min (a contagem fica no sessionStorage, que sobrevive ao reload,
      e zera quando chega um "state"): se o problema nao e da pagina, nao recarrega a cada minuto.
-     A pagina nao depende da reconexao do navegador: o Chromium do Bookworm nem sempre reabre o
-     EventSource depois que o servidor fecha (visto no kiosk: 9 s sem dados, ate este vigia reabrir).
-     O servidor manda "bye" antes de fechar a conexao de proposito, e a pagina reabre na hora; num
-     erro, reabre em 2 s. Os tempos sao do performance.now(), monotonico: um salto do relogio do
-     aparelho (o chrony acerta o Pi aos saltos) nao vira "SEM CONEXAO" nem recarrega a pagina. */
+     A troca de conexao a cada 10 min nao depende da reconexao do navegador: o servidor manda "bye"
+     antes de fechar e a pagina abre outra na hora. Num erro, a pagina reabre sozinha em 2 s, com
+     espera crescente ate 30 s se o erro se repetir (servidor fora, 503). Os tempos sao do
+     performance.now(), monotonico: um salto do relogio do aparelho (o chrony acerta o Pi aos
+     saltos) nao vira "SEM CONEXAO" nem recarrega a pagina. Como o performance.now() para enquanto
+     o celular dorme, ao voltar a ficar visivel a pagina confere pelo relogio de parede e reabre
+     na hora se ficou mais de 5 s sem dados. */
   const RELOAD_WAIT = [60000, 120000, 240000, 480000, 900000];
   const sess = {
     get(k) { try { return Number(sessionStorage.getItem(k)) || 0; } catch (e) { return 0; } },
     set(k, v) { try { sessionStorage.setItem(k, String(v)); } catch (e) {} },
   };
   const mnow = () => performance.now();
-  let lastStateAt = mnow(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = -Infinity;
+  let lastStateAt = mnow(), lastStateWall = Date.now(), es = null, esOpenedAt = 0, esRetry = 10000, reloadTried = -Infinity;
+  let errDelay = 2000;
   let reloads = sess.get("ws-reloads");
   setInterval(() => {
     const now = mnow(), quiet = now - lastStateAt;
@@ -980,7 +983,7 @@
       live = d; renderAngle(); kick();
     });
     me.addEventListener("state", (e) => {
-      lastStateAt = mnow(); esRetry = 10000;
+      lastStateAt = mnow(); lastStateWall = Date.now(); esRetry = 10000; errDelay = 2000;
       if (reloads) { reloads = 0; sess.set("ws-reloads", 0); }
       st = JSON.parse(e.data);
       if (st.speed != null && live.s == null) { live = { s: st.speed, a: st.angle, t: st.last_t }; renderAngle(); }
@@ -991,12 +994,26 @@
     me.addEventListener("bye", () => { if (me === es) connect(); });
     me.onerror = () => {
       $("dot").classList.remove("on");
-      // Erro HTTP (503, servico reiniciando) fecha o EventSource de vez, e depois de um fechamento
-      // o navegador pode nao reabrir sozinho: se em 2 s ele nao estiver aberto, a pagina reabre.
+      // Erro HTTP (503, servico reiniciando) fecha o EventSource de vez: se ele nao estiver aberto
+      // depois da espera, a pagina reabre. A espera dobra a cada erro seguido (2 s ate 30 s).
       if (me !== es) return;
-      setTimeout(() => { if (me === es && me.readyState !== EventSource.OPEN) connect(); }, 2000);
+      const wait = errDelay;
+      errDelay = Math.min(errDelay * 2, 30000);
+      setTimeout(() => { if (me === es && me.readyState !== EventSource.OPEN) connect(); }, wait);
     };
   }
+
+  // celular voltando do bloqueio: o performance.now() nao contou o tempo dormindo
+  function wake() {
+    if (document.visibilityState !== "visible" || Date.now() - lastStateWall <= 5000) return;
+    lastStateAt = Math.min(lastStateAt, mnow() - 5000);  // aviso ja no proximo segundo, sem contar como minutos parados
+    histAt = h15At = -Infinity;       // e os graficos buscam o historico de novo
+    errDelay = 2000;
+    connect();
+  }
+  document.addEventListener("visibilitychange", wake);
+  addEventListener("pageshow", wake);
+  addEventListener("online", wake);
 
   /* A janela do kiosk (aberta pelo windscreen.py com ?kiosk=1) informa onde esta. Se um hotplug
      da TV jogar a janela pra outra tela, o windscreen.py percebe e reabre na DSI. */

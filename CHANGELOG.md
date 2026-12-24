@@ -10,20 +10,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [1.4.2] - 2026-12-24
 
 ### Fixed
-- The screen showed "SEM CONEXÃO" for 5 to 30 seconds every 10 minutes. A live stream from outside the Pi is
-  closed on purpose every 10 minutes (so a suspended phone tab doesn't hold a slot for ever), but the server sent
-  `Connection: keep-alive`, which makes Python's `http.server` keep the socket open waiting for another request:
-  the stream stopped without ending, the browser kept waiting, and only the page's own watchdog reopened it,
-  after 10 s. Seen on the Pi's own screen with Chromium on Bookworm (9 s without data at each change) and with a
-  probe (30 s). The stream now says `Connection: close` and the socket closes as soon as it ends.
-- Before closing a stream on purpose the server sends a `bye` event and the page reopens at once. On an error the
-  page no longer waits for the browser's own reconnect: if the stream isn't open again after 2 s, it reopens it.
-- The Pi's own screen (and the anchorscreen side-by-side view) uses no slot, so its stream is no longer closed
-  every 10 minutes.
+- The screen showed "SEM CONEXÃO" for about 5 seconds every 10 minutes, on the Pi's own screen and on phones. Every
+  live stream is closed on purpose every 10 minutes (so a suspended phone tab doesn't hold a slot for ever), but
+  the server sent `Connection: keep-alive`, which makes Python's `http.server` keep the socket open waiting for
+  another request (up to 30 s): the stream stopped without ending, so the browser never reconnected, and only the
+  page's own watchdog reopened it after 10 s without data. Seen on the Pi (the kiosk stream stopped and the next
+  one opened 9 to 10 s later, twice in a row) and with a probe (30 s of silence). The stream now says
+  `Connection: close` and the socket closes as soon as it ends; the "too many open pages" 503 says it too.
+- Before closing a stream on purpose the server sends a `bye` event and the page opens the next one at once, so
+  the change every 10 minutes is no longer visible. On an error the page reopens the stream itself after 2 s,
+  doubling the wait up to 30 s while the errors go on (server down, 503), instead of relying on the browser.
 - A step of the clock (chrony corrects the Pi in steps after a power cut) no longer causes trouble on the screen:
   the server's 1-second rhythm, the page's "SEM CONEXÃO" watchdog, its reload backoff and the chart refresh use a
-  monotonic clock. Before, a step back stopped the `state` events and froze the chart until the clock caught up,
-  and a step forward showed "SEM CONEXÃO" and could reload the kiosk page.
+  monotonic clock. Before, a step back froze the chart until the clock caught up and could pause the live stream
+  until the watchdog reopened it, and a step forward showed "SEM CONEXÃO" and could reload the kiosk page.
+- A phone coming back from sleep checks how long it went without data and reopens the stream and the chart at
+  once when it was more than 5 s.
 
 ## [1.4.1] - 2026-12-23
 

@@ -1577,7 +1577,7 @@ def make_handler(wind, store, kiosk):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        def _send(self, code, body, ctype="application/json; charset=utf-8", close=False):
             if isinstance(body, (dict, list)):
                 body = json.dumps(body, separators=(",", ":")).encode()
             elif isinstance(body, str):
@@ -1588,6 +1588,8 @@ def make_handler(wind, store, kiosk):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close:  # o proxy nao devolve ao pool uma conexao que o servidor vai fechar
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
 
@@ -1666,14 +1668,14 @@ def make_handler(wind, store, kiosk):
             # a tela do proprio Pi (kiosk e o meio a meio do anchorscreen) nunca fica sem vaga
             local = self._local()
             if not local and not streams.acquire(blocking=False):
-                return self._send(503, {"error": "too many open pages"})
+                return self._send(503, {"error": "too many open pages"}, close=True)
             try:
-                self._stream_body(local and kiosk_page, rotate=not local)
+                self._stream_body(local and kiosk_page)
             finally:
                 if not local:
                     streams.release()
 
-        def _stream_body(self, kiosk_page=False, rotate=True):
+        def _stream_body(self, kiosk_page=False):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -1685,20 +1687,21 @@ def make_handler(wind, store, kiosk):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            last_seq, last_live, last_state = -1, 0.0, 0.0
+            last_seq, last_live, last_state = -1, float("-inf"), float("-inf")
             try:
-                self.wfile.write(b"retry: 2000\n\n")
+                # a pagina reabre sozinha (bye na hora, erro em 2 s com espera crescente): o retry do
+                # navegador fica mais longo para os dois nao pedirem juntos
+                self.wfile.write(b"retry: 5000\n\n")
                 self._event("state", full_state())
                 last_state = time.monotonic()  # cadencia monotonica: um salto do relogio nao para o envio
                 if kiosk_page:
                     kiosk.stream_seen()
-                # Cada stream de fora dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao
-                # segura a vaga para sempre. Antes de fechar, o evento "bye" pede a pagina para
-                # reabrir na hora: o Chromium do Bookworm nao reabria sozinho depois do fechamento
-                # (visto no kiosk: 9 s sem dados, "SEM CONEXAO" na tela a cada troca). A tela do
-                # proprio Pi nao usa vaga e nao troca de conexao.
-                ends = time.monotonic() + STREAM_MAX_S if rotate else None
-                while ends is None or time.monotonic() < ends:
+                # Cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura a
+                # vaga para sempre, e uma pagina do kiosk travada (que nao reabre) para de marcar
+                # stream_seen, e o _check_stream reabre o Chromium. Antes de fechar, o evento "bye"
+                # pede a pagina para abrir outro na hora, e o socket fecha logo em seguida.
+                ends = time.monotonic() + STREAM_MAX_S
+                while time.monotonic() < ends:
                     with wind.cond:
                         wind.cond.wait(timeout=1.0)
                     now = time.monotonic()
