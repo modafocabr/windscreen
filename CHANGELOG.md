@@ -7,6 +7,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-24
+
+### Fixed
+- The screen showed "SEM CONEXÃO" for 5 to 30 seconds every 10 minutes. A live stream from outside the Pi is
+  closed on purpose every 10 minutes (so a suspended phone tab doesn't hold a slot for ever), but the server sent
+  `Connection: keep-alive`, which makes Python's `http.server` keep the socket open waiting for another request:
+  the stream stopped without ending, the browser kept waiting, and only the page's own watchdog reopened it,
+  after 10 s. Seen on the Pi's own screen with Chromium on Bookworm (9 s without data at each change) and with a
+  probe (30 s). The stream now says `Connection: close` and the socket closes as soon as it ends.
+- Before closing a stream on purpose the server sends a `bye` event and the page reopens at once. On an error the
+  page no longer waits for the browser's own reconnect: if the stream isn't open again after 2 s, it reopens it.
+- The Pi's own screen (and the anchorscreen side-by-side view) uses no slot, so its stream is no longer closed
+  every 10 minutes.
+- A step of the clock (chrony corrects the Pi in steps after a power cut) no longer causes trouble on the screen:
+  the server's 1-second rhythm, the page's "SEM CONEXÃO" watchdog, its reload backoff and the chart refresh use a
+  monotonic clock. Before, a step back stopped the `state` events and froze the chart until the clock caught up,
+  and a step forward showed "SEM CONEXÃO" and could reload the kiosk page.
+
 ## [1.4.1] - 2026-12-23
 
 ### Fixed
@@ -189,7 +207,8 @@ First public release.
 - Guide to getting NASA Clipper Tactical (TWS-1) wind NMEA 0183 into Signal K, in English and
   Portuguese, with wiring diagrams and references.
 
-[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/modafocabr/windscreen/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/modafocabr/windscreen/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/modafocabr/windscreen/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/modafocabr/windscreen/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/modafocabr/windscreen/compare/v1.2.1...v1.3.0

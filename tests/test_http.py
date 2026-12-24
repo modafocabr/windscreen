@@ -187,5 +187,66 @@ class HttpTest(unittest.TestCase):
         self.assertGreaterEqual(getattr(self.kiosk, "seen", 0), 1)
 
 
+    def read_events(self, r, until, limit_s=5.0):
+        """Le eventos SSE ate achar o nome em `until` ou o servidor fechar. Devolve os nomes."""
+        names, ends = [], time.monotonic() + limit_s
+        while time.monotonic() < ends:
+            line = r.fp.readline()
+            if not line:
+                names.append("<fim>")
+                break
+            if line.startswith(b"event: "):
+                names.append(line[7:].strip().decode())
+                if names[-1] == until:
+                    break
+        return names
+
+    def test_remote_stream_says_bye_before_closing(self):
+        saved = ws.STREAM_MAX_S
+        ws.STREAM_MAX_S = 1.5
+        try:
+            c, r = self.open_stream({"X-Forwarded-For": "100.112.1.2"})
+            names = self.read_events(r, "<fim>")
+            c.close()
+        finally:
+            ws.STREAM_MAX_S = saved
+        self.assertEqual(names[0], "state")
+        # o servidor fecha o socket logo depois do "bye" (antes ficava aberto 30 s sem mandar nada)
+        self.assertEqual(names[-2:], ["bye", "<fim>"])
+        self.assertEqual(r.getheader("Connection"), "close")
+
+    def test_pi_screen_stream_is_not_rotated(self):
+        saved = ws.STREAM_MAX_S
+        ws.STREAM_MAX_S = 0.5
+        try:
+            c, r = self.open_stream()
+            names = self.read_events(r, "<fim>", limit_s=2.5)
+            c.close()
+        finally:
+            ws.STREAM_MAX_S = saved
+        self.assertNotIn("bye", names)
+        self.assertNotIn("<fim>", names)
+        self.assertGreaterEqual(names.count("state"), 2)
+
+    def test_state_keeps_coming_when_the_wall_clock_steps_back(self):
+        real = ws.time.time
+        base = real()
+        steps = iter(range(10 ** 6))
+        # relogio de parede andando para tras a cada leitura (como um passo do chrony para tras)
+        ws.time.time = lambda: base - 3600 - next(steps)
+        try:
+            c, r = self.open_stream()
+            names = []
+            ends = time.monotonic() + 3.5
+            while time.monotonic() < ends and names.count("state") < 3:
+                line = r.fp.readline()
+                if line.startswith(b"event: "):
+                    names.append(line[7:].strip().decode())
+            c.close()
+        finally:
+            ws.time.time = real
+        self.assertGreaterEqual(names.count("state"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

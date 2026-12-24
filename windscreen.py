@@ -105,7 +105,7 @@ CFG = {
 
 KN = 1.0 / 0.514444  # m/s -> nos
 
-__version__ = "1.4.1"
+__version__ = "1.4.2"
 
 log = logging.getLogger("windscreen")
 
@@ -1668,31 +1668,40 @@ def make_handler(wind, store, kiosk):
             if not local and not streams.acquire(blocking=False):
                 return self._send(503, {"error": "too many open pages"})
             try:
-                self._stream_body(local and kiosk_page)
+                self._stream_body(local and kiosk_page, rotate=not local)
             finally:
                 if not local:
                     streams.release()
 
-        def _stream_body(self, kiosk_page=False):
+        def _stream_body(self, kiosk_page=False, rotate=True):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "keep-alive")
+            # "close", nunca "keep-alive": o send_header do http.server troca o close_connection
+            # pelo valor desse cabecalho, e com "keep-alive" o servidor parava de mandar no fim do
+            # stream mas deixava o socket aberto esperando outra requisicao (30 s): o navegador nao
+            # via o fim e a pagina ficava em "SEM CONEXAO" a cada troca. Sem tamanho, a resposta
+            # termina quando a conexao fecha.
+            self.send_header("Connection", "close")
             self.end_headers()
+            self.close_connection = True
             last_seq, last_live, last_state = -1, 0.0, 0.0
             try:
                 self.wfile.write(b"retry: 2000\n\n")
                 self._event("state", full_state())
-                last_state = time.time()
+                last_state = time.monotonic()  # cadencia monotonica: um salto do relogio nao para o envio
                 if kiosk_page:
                     kiosk.stream_seen()
-                # cada stream dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao segura
-                # a vaga para sempre (o navegador reconecta sozinho em 2 s, pelo "retry")
-                ends = last_state + STREAM_MAX_S
-                while time.time() < ends:
+                # Cada stream de fora dura no maximo STREAM_MAX_S: uma aba suspensa no celular nao
+                # segura a vaga para sempre. Antes de fechar, o evento "bye" pede a pagina para
+                # reabrir na hora: o Chromium do Bookworm nao reabria sozinho depois do fechamento
+                # (visto no kiosk: 9 s sem dados, "SEM CONEXAO" na tela a cada troca). A tela do
+                # proprio Pi nao usa vaga e nao troca de conexao.
+                ends = time.monotonic() + STREAM_MAX_S if rotate else None
+                while ends is None or time.monotonic() < ends:
                     with wind.cond:
                         wind.cond.wait(timeout=1.0)
-                    now = time.time()
+                    now = time.monotonic()
                     lv = wind.live()
                     if lv["seq"] != last_seq and now - last_live >= 0.2:
                         self._event("live", lv)
@@ -1702,6 +1711,7 @@ def make_handler(wind, store, kiosk):
                         last_state = now
                         if kiosk_page:
                             kiosk.stream_seen()
+                self._event("bye", {})
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
